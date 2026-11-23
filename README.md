@@ -513,6 +513,10 @@ the lockfile, fixed with a user-local install that touches nothing system-wide.
 
 ---
 
+## How this was built
+
+I set the questions, the pre-registration rule (write the test down before running it), and the decision to publish the result that rejected my original thesis. Claude Code wrote most of the code inside that process, which the commit trailers show. The checks that do not depend on a model are the test suite and CI, a holdout the model never trained on, and data-quality gates that refuse to publish bad data.
+
 ## Known limitations
 
 - **It prices trades; it cannot say whether one would be accepted.** Refused
