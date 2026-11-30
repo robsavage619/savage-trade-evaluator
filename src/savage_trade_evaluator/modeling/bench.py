@@ -18,7 +18,8 @@ reaches the majors again stays in with 0 WAR:
 The outcome is season-Y bWAR (0 if none). Each row carries the calibrated Marcel
 projection, so movers and stayers are scored by the same yardstick and its bias
 cancels in a matched comparison. Outcome seasons from 2026 on are sealed (scoring
-contract) and refused.
+contract) and refused, and so is any season inside the T..T+5 window of a trade
+from 2022 on, which belongs to the sealed trade cohorts.
 """
 
 from __future__ import annotations
@@ -40,6 +41,8 @@ if TYPE_CHECKING:
 
 FIRST_SEASON = 2011
 SEALED_FROM = 2026
+# Rob, 2026-11-29: the trade-cohort seal also keeps those players out of the benches.
+TRADE_SEAL_FROM = 2022
 SHORT_SEASON_SCALE = {2020: 162 / 60}
 
 _SQL = """
@@ -99,6 +102,13 @@ last_move AS (
         AND m.dest IS NOT NULL
     GROUP BY 1, 2
 ),
+-- Trade sides from TRADE_SEAL_FROM on are the trade instrument's confirmation data
+-- (T..T+5). Any bench season of a player inside such a window is sealed too.
+sealed_trade AS (
+    SELECT DISTINCT mlb_player_id AS mlb_id, trade_season
+    FROM trade_player_unified
+    WHERE mlb_player_id IS NOT NULL AND trade_season >= $trade_seal_from
+),
 departed AS (
     SELECT DISTINCT p.mlb_id, p.season
     FROM pop p JOIN transactions t ON t.player_id = p.mlb_id
@@ -124,6 +134,10 @@ LEFT JOIN w w0 ON w0.mlb_id = p.mlb_id AND w0.year_id = p.season
 LEFT JOIN w w1 ON w1.mlb_id = p.mlb_id AND w1.year_id = p.season - 1
 LEFT JOIN w w2 ON w2.mlb_id = p.mlb_id AND w2.year_id = p.season - 2
 LEFT JOIN w w3 ON w3.mlb_id = p.mlb_id AND w3.year_id = p.season - 3
+WHERE NOT EXISTS (
+    SELECT 1 FROM sealed_trade s
+    WHERE s.mlb_id = p.mlb_id AND p.season BETWEEN s.trade_season AND s.trade_season + 5
+)
 ORDER BY p.season, p.mlb_id
 """
 
@@ -176,7 +190,13 @@ def _build(
 ) -> pd.DataFrame:
     if last >= SEALED_FROM:
         raise ValueError(f"seasons from {SEALED_FROM} are sealed; last={last}")
-    params = {"first": first, "last": last, "from_first_club": from_first_club, **window}
+    params = {
+        "first": first,
+        "last": last,
+        "from_first_club": from_first_club,
+        "trade_seal_from": TRADE_SEAL_FROM,
+        **window,
+    }
     df = conn.execute(_SQL, params).df()
     lags = []
     for k, col in enumerate(("war_t1", "war_t2", "war_t3"), start=1):

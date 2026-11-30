@@ -23,6 +23,7 @@ never a per-question choice.
 | Fold bar | Per-test alpha = 0.05 / 20 = 0.0025, so the one-sided interval on the pooled gain must clear zero at that level, and the spec must improve at least 3 of the 4 folds. |
 | 2018-2021 holdout | Already used (scored twice). Reported, never confirming. No question may spend it. |
 | Confirmation | Sealed cohorts only: trade sides from 2022 on (first readable after the 2027 season), mover-seasons from 2026 on for the bench. Opened by Rob once a year; one look per question. |
+| Seal scope | The trade seal covers the players, not just the target (Rob, 2026-11-29): any season inside the T..T+5 window of a 2022+ trade side is left out of every bench too (`bench.TRADE_SEAL_FROM`). |
 | Who scores | The registry runner. A number that did not come from a logged run does not count. |
 | Repeats | A spec identical to one already filed is refused. A variant is a new question and spends budget. |
 

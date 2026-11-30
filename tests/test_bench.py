@@ -26,7 +26,7 @@ def conn() -> duckdb.DuckDBPyConnection:
     )
     c.execute(
         "CREATE TABLE chadwick_register AS SELECT * FROM (VALUES (1, 1995), (2, 1995), "
-        "(3, 1995), (4, 1995), (5, 1995), (6, 1995)) t(mlb_player_id, birth_year)"
+        "(3, 1995), (4, 1995), (5, 1995), (6, 1995), (7, 1995)) t(mlb_player_id, birth_year)"
     )
     # Everyone played for SDP in 2023; only player 2 and the stayer play in 2024.
     c.execute(
@@ -37,7 +37,9 @@ def conn() -> duckdb.DuckDBPyConnection:
         "('B', 5, 2024, 'SDP', 1, 1.2), "
         # Player 6: started 2023 with SDP, traded to NYY at the deadline.
         "('B', 6, 2023, 'SDP', 1, 1.0), ('B', 6, 2023, 'NYY', 2, 0.4), "
-        "('B', 6, 2024, 'NYY', 1, 0.9)"
+        "('B', 6, 2024, 'NYY', 1, 0.9), "
+        # Player 7: a 2023 trade side, so his 2024 is sealed.
+        "('B', 7, 2023, 'SDP', 1, 2.5), ('B', 7, 2024, 'SDP', 1, 2.0)"
         ") t(role, mlb_id, year_id, team_id, stint_id, war)"
     )
     c.execute(
@@ -63,6 +65,11 @@ def conn() -> duckdb.DuckDBPyConnection:
         (9, 0, dt.date(2023, 7, 31), "TR", SDP, NYY, 6, "San Diego Padres traded 6."),
     ]
     c.executemany("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    # Only player 7 is a trade side here, so players 2 and 6 still test move rules.
+    c.execute(
+        "CREATE VIEW trade_player_unified AS SELECT * FROM (VALUES (7, 2023)) "
+        "t(mlb_player_id, trade_season)"
+    )
     return c
 
 
@@ -97,3 +104,8 @@ def test_midseason_window_measures_from_the_opening_club(
 def test_sealed_seasons_are_refused(conn: duckdb.DuckDBPyConnection) -> None:
     with pytest.raises(ValueError, match="sealed"):
         build_offseason_bench(conn, first=2024, last=2026)
+
+
+def test_players_in_sealed_trade_cohorts_are_left_out(conn: duckdb.DuckDBPyConnection) -> None:
+    assert 7 not in _status(conn)
+    assert 7 not in _status(conn, build_midseason_bench)
