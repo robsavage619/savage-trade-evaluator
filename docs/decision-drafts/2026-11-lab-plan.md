@@ -61,8 +61,9 @@ confirmed or killed on a sealed season. Agents come last, after that works by ha
   holds 1,136 rows, all 2026. `ingest/catalog.py:663` still says 17,352 rows. Readers
   that expect 2011-2025: `modeling/value_player.py`, `modeling/v2/outcomes.py`,
   `scripts/export_warroom.py`, `export_org_profiles.py`, `export_player_profiles.py`,
-  `enrich_player_projection.py`, `refresh_rosters.py`. `outcomes.py`'s $/WAR curve
-  silently falls back to a constant $8M when seasons are missing. Fix the catalog
+  `enrich_player_projection.py`, `refresh_rosters.py`. `outcomes.py`'s empirical $/WAR
+  curve silently falls back to the hand-set `LEAGUE_DOLLAR_PER_WAR` table (and to $8M
+  where a season has neither). Fix the catalog
   text now; the re-scrape can run in parallel with the lab work (see decision 3).
 - **Dead tables.** `player_counterfactuals` has DDL and no writer.
   `org_retention_factors` has a builder (`modeling/counterfactuals.py:65`) that never

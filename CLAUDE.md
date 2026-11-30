@@ -27,7 +27,8 @@ Refinement (D-09): **three valuations per player at any decision point**: curren
 
 - **Phase 0**, research and vault build-up: done. 22 vault notes, 5 books ingested.
 - **Phase 1**, data spine: done. 832K transaction legs, 184K bWAR rows, full Statcast 2015-2024, coaches and front-office personnel.
-- **Phase 2**, context-aware valuation model: done. V3 beats the naive baseline by 28.2% MAE on a 2018-2021 holdout (D-51). Production cache under `data/model_cache/`, keyed by MODEL_VERSION and SCHEMA_VERSION. See `docs/NAIVE_BASELINE.md` for the baseline design and `scripts/benchmark_vs_naive.py` for the GO result.
+- **Phase 2**, valuation model: the D-51 "V3 beats naive by 28.2% MAE" result was in-sample against the wrong null and is retracted (`docs/evaluation.md`). Out of sample, V3 does not beat a median null. The production model is the four-feature structural two-part forecast of `captured_war` (`modeling/structural.py`): MAE 1.079 vs 1.127 median null, CRPS 0.867 vs 0.975. The 2018-2021 holdout behind those numbers has been scored more than once; treat it as reported, not confirming. Club-context features added nothing on top (R-65). Do not cite the 28.2% figure.
+- **Next**: the lab plan in `docs/decision-drafts/2026-11-lab-plan.md` (accepted 2026-11-29) governs research work from here.
 - **Phase 3**, GM-behavior layer: done. 86 GM behavioral profiles and 5 archetypes (D-52). `gmContext` live in the War Room. The acceptance-probability model is deferred; it needs negative examples.
 - **Phase 4**, product surface: done. `ste score-trade`, `ste suggest-trades`, and `scripts/case_studies.py`, all wired to the V3.2 production fit via `assemble_hypothetical` and `score_hypothetical`.
 
