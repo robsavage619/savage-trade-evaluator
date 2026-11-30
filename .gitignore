@@ -252,5 +252,7 @@ data/model_cache/
 
 # daily refresh state and swap dirs
 data/refresh/
+# daily lab job logs and agent scratch
+data/lab/
 frontend/dist.next/
 frontend/dist.prev/
