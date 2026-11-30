@@ -1,13 +1,15 @@
-"""Off-season bench: how a move is defined, on a hand-built miniature database."""
+"""Org-change benches: how a move is defined, on a hand-built miniature database."""
 
 from __future__ import annotations
 
 import datetime as dt
+from collections.abc import Callable
 
 import duckdb
+import pandas as pd
 import pytest
 
-from savage_trade_evaluator.modeling.bench import build_offseason_bench
+from savage_trade_evaluator.modeling.bench import build_midseason_bench, build_offseason_bench
 
 SDP, NYY, ELP = 135, 147, 4904  # ELP: an SDP affiliate (El Paso)
 
@@ -24,7 +26,7 @@ def conn() -> duckdb.DuckDBPyConnection:
     )
     c.execute(
         "CREATE TABLE chadwick_register AS SELECT * FROM (VALUES (1, 1995), (2, 1995), "
-        "(3, 1995), (4, 1995), (5, 1995)) t(mlb_player_id, birth_year)"
+        "(3, 1995), (4, 1995), (5, 1995), (6, 1995)) t(mlb_player_id, birth_year)"
     )
     # Everyone played for SDP in 2023; only player 2 and the stayer play in 2024.
     c.execute(
@@ -32,7 +34,10 @@ def conn() -> duckdb.DuckDBPyConnection:
         "('B', 1, 2023, 'SDP', 1, 2.0), ('B', 2, 2023, 'SDP', 1, 1.0), "
         "('P', 3, 2023, 'SDP', 1, 0.5), ('B', 4, 2023, 'SDP', 1, 0.3), "
         "('B', 5, 2023, 'SDP', 1, 1.5), ('B', 2, 2024, 'NYY', 1, 0.7), "
-        "('B', 5, 2024, 'SDP', 1, 1.2)"
+        "('B', 5, 2024, 'SDP', 1, 1.2), "
+        # Player 6: started 2023 with SDP, traded to NYY at the deadline.
+        "('B', 6, 2023, 'SDP', 1, 1.0), ('B', 6, 2023, 'NYY', 2, 0.4), "
+        "('B', 6, 2024, 'NYY', 1, 0.9)"
         ") t(role, mlb_id, year_id, team_id, stint_id, war)"
     )
     c.execute(
@@ -54,13 +59,17 @@ def conn() -> duckdb.DuckDBPyConnection:
         # Player 5: re-signs with SDP (through its affiliate), still a stayer.
         (7, 0, dt.date(2023, 11, 20), "SFA", None, ELP, 5, "El Paso signed free agent 5."),
         (8, 0, dt.date(2023, 6, 1), "OPT", SDP, ELP, 98, "SDP optioned 98."),
+        # Player 6: deadline trade.
+        (9, 0, dt.date(2023, 7, 31), "TR", SDP, NYY, 6, "San Diego Padres traded 6."),
     ]
     c.executemany("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
     return c
 
 
-def _status(conn: duckdb.DuckDBPyConnection) -> dict[int, tuple[str, object, float]]:
-    df = build_offseason_bench(conn, first=2024, last=2024)
+def _status(
+    conn: duckdb.DuckDBPyConnection, build: Callable[..., pd.DataFrame] = build_offseason_bench
+) -> dict[int, tuple[str, object, float]]:
+    df = build(conn, first=2024, last=2024)
     return {
         int(r["mlb_id"]): (r["status"], r["new_club"], float(r["war"]))
         for r in df.to_dict("records")
@@ -74,6 +83,15 @@ def test_move_definitions(conn: duckdb.DuckDBPyConnection) -> None:
     assert got[3][0] == "left"
     assert got[4][0] == "stayer"  # winter-league trade ignored
     assert got[5][0] == "stayer"  # re-signed through own affiliate
+    assert got[6][0] == "stayer"  # ended 2023 with NYY and stayed there
+
+
+def test_midseason_window_measures_from_the_opening_club(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    got = _status(conn, build_midseason_bench)
+    assert got[6] == ("mover", "NYY", 0.9)
+    assert got[2][0] == "stayer"  # his January trade is outside the mid-season window
 
 
 def test_sealed_seasons_are_refused(conn: duckdb.DuckDBPyConnection) -> None:

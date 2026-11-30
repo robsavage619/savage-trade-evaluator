@@ -1,9 +1,15 @@
-"""Off-season org-change bench: one row per player per season, mover or not.
+"""Org-change benches: one row per player per season, mover or not.
 
 The lab's second instrument (docs/decision-drafts/2026-11-lab-plan.md, Phase 3).
-Population: every player with MLB time in season Y-1. Status for season Y comes from
-the transaction log between October 1 of Y-1 and April 1 of Y, never from whether
-he played in Y, so a mover who never reaches the majors again stays in with 0 WAR:
+Population: every player with MLB time in season Y-1. Status comes from the
+transaction log in a window, never from whether he played in Y, so a mover who never
+reaches the majors again stays in with 0 WAR:
+
+- off-season bench: moves between October 1 of Y-1 and April 1 of Y, measured from
+  the club he ended Y-1 with
+- mid-season bench: moves between April 1 and October 1 of Y-1, measured from the
+  club he started Y-1 with (deadline trades, in-season claims, releases that sign
+  elsewhere)
 
 - mover:   last trade, waiver claim or signing in the window went to another club
 - left:    released, elected free agency or retired, and signed nowhere in the window
@@ -11,8 +17,8 @@ he played in Y, so a mover who never reaches the majors again stays in with 0 WA
 
 The outcome is season-Y bWAR (0 if none). Each row carries the calibrated Marcel
 projection, so movers and stayers are scored by the same yardstick and its bias
-cancels in a matched comparison. Mid-season moves are not here; the trade bench
-covers them. Seasons from 2026 on are sealed (scoring contract) and refused.
+cancels in a matched comparison. Outcome seasons from 2026 on are sealed (scoring
+contract) and refused.
 """
 
 from __future__ import annotations
@@ -42,16 +48,21 @@ WITH w AS (
     FROM bwar_player_seasons WHERE mlb_id IS NOT NULL
     GROUP BY 1, 2
 ),
--- Club at the end of a season: the last stint. bWAR codes the A's as ATH from 2025.
+-- Club at the start and end of a season: first and last stint. bWAR codes the A's as
+-- ATH from 2025.
 club AS (
     SELECT mlb_id, year_id,
-        arg_max(CASE WHEN team_id = 'ATH' THEN 'OAK' ELSE team_id END, stint_id) AS club,
+        arg_min(CASE WHEN team_id = 'ATH' THEN 'OAK' ELSE team_id END, stint_id) AS first_club,
+        arg_max(CASE WHEN team_id = 'ATH' THEN 'OAK' ELSE team_id END, stint_id) AS last_club,
         bool_or(role = 'P') AS is_pitcher
     FROM bwar_player_seasons WHERE mlb_id IS NOT NULL
     GROUP BY 1, 2
 ),
 pop AS (
-    SELECT c.mlb_id, c.year_id + 1 AS season, c.club AS prior_club, c.is_pitcher
+    SELECT c.mlb_id, c.year_id + 1 AS season, c.is_pitcher,
+        CASE WHEN $from_first_club THEN c.first_club ELSE c.last_club END AS prior_club,
+        make_date(c.year_id + $start_year_offset, $start_month, 1) AS win_start,
+        make_date(c.year_id + $end_year_offset, $end_month, 1) AS win_end
     FROM club c WHERE c.year_id + 1 BETWEEN $first AND $last
 ),
 -- Affiliate -> parent club per year, read off option assignments (an MLB club
@@ -84,14 +95,14 @@ last_move AS (
         arg_max(m.dest, (m.date, m.transaction_id, m.leg_index)) AS dest,
         arg_max(m.type_code, (m.date, m.transaction_id, m.leg_index)) AS move_type
     FROM pop p JOIN moves m ON m.mlb_id = p.mlb_id
-        AND m.date >= make_date(p.season - 1, 10, 1) AND m.date < make_date(p.season, 4, 1)
+        AND m.date >= p.win_start AND m.date < p.win_end
         AND m.dest IS NOT NULL
     GROUP BY 1, 2
 ),
 departed AS (
     SELECT DISTINCT p.mlb_id, p.season
     FROM pop p JOIN transactions t ON t.player_id = p.mlb_id
-        AND t.date >= make_date(p.season - 1, 10, 1) AND t.date < make_date(p.season, 4, 1)
+        AND t.date >= p.win_start AND t.date < p.win_end
         AND t.type_code IN ('REL', 'DFA', 'RET')
 )
 SELECT p.mlb_id, p.season, p.prior_club, p.is_pitcher,
@@ -117,10 +128,15 @@ ORDER BY p.season, p.mlb_id
 """
 
 
+# Window relative to Y-1 (years added, month) and which club in Y-1 counts as prior.
+_OFFSEASON = {"start_year_offset": 0, "start_month": 10, "end_year_offset": 1, "end_month": 4}
+_MIDSEASON = {"start_year_offset": 0, "start_month": 4, "end_year_offset": 0, "end_month": 10}
+
+
 def build_offseason_bench(
     conn: duckdb.DuckDBPyConnection, first: int = FIRST_SEASON, last: int = SEALED_FROM - 1
 ) -> pd.DataFrame:
-    """Player-season bench with status, outcome and the calibrated projection.
+    """Off-season movers (October to April) against the club they ended Y-1 with.
 
     Args:
         conn: Read-only connection to trades.db.
@@ -134,9 +150,34 @@ def build_offseason_bench(
     Raises:
         ValueError: If ``last`` reaches into the sealed seasons.
     """
+    return _build(conn, first, last, _OFFSEASON, from_first_club=False)
+
+
+def build_midseason_bench(
+    conn: duckdb.DuckDBPyConnection, first: int = FIRST_SEASON, last: int = SEALED_FROM - 1
+) -> pd.DataFrame:
+    """Mid-season movers (April to October of Y-1) against the club they started it with.
+
+    Same columns and rules as ``build_offseason_bench``; the outcome is still season Y.
+
+    Raises:
+        ValueError: If ``last`` reaches into the sealed seasons.
+    """
+    return _build(conn, first, last, _MIDSEASON, from_first_club=True)
+
+
+def _build(
+    conn: duckdb.DuckDBPyConnection,
+    first: int,
+    last: int,
+    window: dict[str, int],
+    *,
+    from_first_club: bool,
+) -> pd.DataFrame:
     if last >= SEALED_FROM:
         raise ValueError(f"seasons from {SEALED_FROM} are sealed; last={last}")
-    df = conn.execute(_SQL, {"first": first, "last": last}).df()
+    params = {"first": first, "last": last, "from_first_club": from_first_club, **window}
+    df = conn.execute(_SQL, params).df()
     lags = []
     for k, col in enumerate(("war_t1", "war_t2", "war_t3"), start=1):
         scale = (df["season"] - k).map(SHORT_SEASON_SCALE).fillna(1.0)
