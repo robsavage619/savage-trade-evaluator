@@ -25,6 +25,24 @@ never a per-question choice.
 | Who scores | The registry runner. A number that did not come from a logged run does not count. |
 | Repeats | A spec identical to one already filed is refused. A variant is a new question and spends budget. |
 
+### Learning from mistakes
+
+| Item | Rule |
+|---|---|
+| Verdict | Once a question has a result, nothing new can be filed until it is concluded: `supported` (passed folds, awaits sealed data), `killed`, `confirmed` or `refuted`. |
+| Cause | A killed or refuted question names one cause: `leak`, `underpowered`, `mechanism_wrong`, `data_error` or `chance`. Cause counts show which kind of mistake the lab keeps making; a cause that recurs is a rule to change, not a question to retry. |
+| Lesson | Every verdict carries one sentence of what it taught, and may name the follow-up, which becomes a lead. |
+| Grade | The scoreboard reports, per area, how many fold passes survived their sealed look. A low replication rate means the fold bar is too loose for that area. |
+
+### Choosing what to research next
+
+| Item | Rule |
+|---|---|
+| Areas | `talent_aging`, `club_context`, `contracts_prospects`. |
+| Leads | Ideas wait in the backlog with a source: an exploration, a lesson, or Rob. Ranked least-tested area first, then oldest. |
+| Exploration | Free and unbudgeted, but only on trade seasons 2013 and earlier, which are never a test fold, plus data that holds no outcome. It produces leads, never results. |
+| Power check | A question states the gain its mechanism implies and the smallest gain the folds can detect, from a planted-effect check as in R-65. If the implied gain is below the detectable one, it is not filed: the budget is not spent on questions the folds cannot answer. |
+
 The registry lives in `data/duckdb/registry.db` (`modeling/registry.py`), apart from
 `trades.db`, so the daily refresh's write lock cannot block it.
 

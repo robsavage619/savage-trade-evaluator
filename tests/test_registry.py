@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import duckdb
 import pytest
@@ -16,11 +16,24 @@ if TYPE_CHECKING:
 SPEC = {"columns": ["displaced_war"], "transform": "additive"}
 
 
+def _file(conn: duckdb.DuckDBPyConnection, qid: str, **overrides: Any) -> None:
+    kwargs: dict[str, Any] = {
+        "area": "club_context",
+        "hypothesis": "displacement lowers captured WAR",
+        "predicted_direction": "negative",
+        "expected_effect": 0.02,
+        "mde": 0.01,
+        "spec": SPEC,
+    }
+    kwargs.update(overrides)
+    registry.file_question(conn, qid, **kwargs)
+
+
 @pytest.fixture
 def conn(tmp_path: Path) -> Iterator[duckdb.DuckDBPyConnection]:
     c = duckdb.connect(str(tmp_path / "registry.db"))
     registry.initialize(c)
-    registry.file_question(c, "q1", "displacement lowers captured WAR", "negative", SPEC)
+    _file(c, "q1")
     yield c
     c.close()
 
@@ -30,7 +43,7 @@ def test_identical_spec_is_refused_even_under_a_new_id(
 ) -> None:
     reordered = {"transform": "additive", "columns": ["displaced_war"]}
     with pytest.raises(registry.RegistryError, match="q1"):
-        registry.file_question(conn, "q2", "same thing again", "negative", reordered)
+        _file(conn, "q2", spec=reordered)
 
 
 def test_holdout_cannot_be_scored(conn: duckdb.DuckDBPyConnection) -> None:
@@ -63,3 +76,63 @@ def test_pass_needs_the_bonferroni_bar_and_three_folds(
     assert not registry.close_run(conn, strong_two_folds, gain=0.05, std_error=0.01, folds_better=2)
     strong = registry.open_run(conn, "q1", "folds", "abc")
     assert registry.close_run(conn, strong, gain=0.05, std_error=0.01, folds_better=3)
+
+
+def test_underpowered_question_is_refused(conn: duckdb.DuckDBPyConnection) -> None:
+    with pytest.raises(registry.RegistryError, match="cannot answer"):
+        _file(conn, "q2", spec={"columns": ["x"]}, expected_effect=0.005, mde=0.0175)
+
+
+def test_nothing_new_until_the_last_result_is_concluded(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    run_id = registry.open_run(conn, "q1", "folds", "abc")
+    registry.close_run(conn, run_id, gain=0.001, std_error=0.01, folds_better=1)
+    with pytest.raises(registry.RegistryError, match="conclude q1"):
+        _file(conn, "q2", spec={"columns": ["x"]})
+
+    with pytest.raises(registry.RegistryError, match="cause"):
+        registry.conclude(conn, "q1", verdict="killed", lesson="no signal on folds")
+    with pytest.raises(registry.RegistryError, match="lesson"):
+        registry.conclude(conn, "q1", verdict="killed", cause="underpowered", lesson=" ")
+
+    registry.conclude(
+        conn,
+        "q1",
+        verdict="killed",
+        cause="underpowered",
+        lesson="44% side coverage left too few rows",
+        next_lead="retry displacement once fielding innings replace career position",
+    )
+    _file(conn, "q2", spec={"columns": ["x"]})
+
+
+def test_lessons_become_leads_and_untested_areas_rank_first(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    run_id = registry.open_run(conn, "q1", "folds", "abc")
+    registry.close_run(conn, run_id, gain=0.0, std_error=0.01, folds_better=0)
+    registry.add_lead(conn, "talent_aging", "does a real Marcel shrink the mover gap?", "rob")
+    lesson_lead = registry.conclude(
+        conn,
+        "q1",
+        verdict="killed",
+        cause="mechanism_wrong",
+        lesson="context does not move captured WAR",
+        next_lead="test playing time instead of rate",
+    )
+    leads = registry.next_leads(conn)
+
+    assert [lead["area"] for lead in leads] == ["talent_aging", "club_context"]
+    assert leads[1]["lead_id"] == lesson_lead and leads[1]["source"] == "lesson"
+
+
+def test_scoreboard_grades_replication(conn: duckdb.DuckDBPyConnection) -> None:
+    fold = registry.open_run(conn, "q1", "folds", "abc")
+    registry.close_run(conn, fold, gain=0.05, std_error=0.01, folds_better=4)
+    sealed = registry.open_run(conn, "q1", "sealed", "abc")
+    registry.close_run(conn, sealed, gain=0.0, std_error=0.01)
+
+    (row,) = registry.scoreboard(conn)
+    assert row["fold_passes"] == 1 and row["sealed_looks"] == 1
+    assert row["confirmed"] == 0 and row["replication_rate"] == 0.0

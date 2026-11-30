@@ -1,10 +1,17 @@
-"""Question registry and scoreboard for the research lab.
+"""Question registry, scoreboard and research backlog for the lab.
 
 Implements the scoring contract in ``docs/EXPERIMENT_PROTOCOL.md`` (v2.0). Lives in
 its own DuckDB file so the daily refresh's write lock on ``trades.db`` cannot block it.
 
-A run is reserved before it is scored (``open_run``) and closed after
-(``close_run``), so a crashed run still spends budget: that is the point.
+Three loops are enforced here, not requested:
+
+- Scoring: a run is reserved before it is scored (``open_run``) and closed after
+  (``close_run``), so a crashed run still spends budget.
+- Learning: once a question has a result, nothing new can be filed until it is
+  concluded with a verdict, a cause from ``CAUSES`` and a lesson (``conclude``).
+  ``scoreboard`` reports how often fold passes survive the sealed look.
+- Exploring: ideas wait as leads (``add_lead``); ``next_leads`` ranks the least
+  tested areas first, and a question must clear its own power check to be filed.
 """
 
 from __future__ import annotations
@@ -25,21 +32,44 @@ YEARLY_TEST_BUDGET = 20
 FAMILY_ALPHA = 0.05
 MIN_FOLDS_BETTER = 3
 
+AREAS = ("talent_aging", "club_context", "contracts_prospects")
+VERDICTS = ("supported", "killed", "confirmed", "refuted")
+CAUSES = ("leak", "underpowered", "mechanism_wrong", "data_error", "chance")
+LEAD_SOURCES = ("exploration", "lesson", "rob")
+
 Split = Literal["folds", "sealed"]
 
-_DDL = """
+_DDL = f"""
+CREATE SEQUENCE IF NOT EXISTS lead_id_seq;
+CREATE TABLE IF NOT EXISTS leads (
+    lead_id INTEGER PRIMARY KEY DEFAULT nextval('lead_id_seq'),
+    created_at TIMESTAMP NOT NULL,
+    area VARCHAR NOT NULL CHECK (area IN {AREAS}),
+    idea VARCHAR NOT NULL,
+    source VARCHAR NOT NULL CHECK (source IN {LEAD_SOURCES}),
+    status VARCHAR NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'filed', 'dropped'))
+);
 CREATE TABLE IF NOT EXISTS questions (
     question_id VARCHAR PRIMARY KEY,
     filed_at TIMESTAMP NOT NULL,
+    area VARCHAR NOT NULL CHECK (area IN {AREAS}),
     hypothesis VARCHAR NOT NULL,
     predicted_direction VARCHAR NOT NULL CHECK (predicted_direction IN ('positive', 'negative')),
+    expected_effect DOUBLE NOT NULL,
+    mde DOUBLE NOT NULL,
     spec_json VARCHAR NOT NULL,
-    spec_hash VARCHAR NOT NULL UNIQUE
+    spec_hash VARCHAR NOT NULL UNIQUE,
+    -- No foreign keys: DuckDB rejects UPDATEs on rows a foreign key points at.
+    lead_id INTEGER,
+    verdict VARCHAR CHECK (verdict IN {VERDICTS}),
+    cause VARCHAR CHECK (cause IN {CAUSES}),
+    lesson VARCHAR,
+    concluded_at TIMESTAMP
 );
 CREATE SEQUENCE IF NOT EXISTS run_id_seq;
 CREATE TABLE IF NOT EXISTS runs (
     run_id INTEGER PRIMARY KEY DEFAULT nextval('run_id_seq'),
-    question_id VARCHAR NOT NULL REFERENCES questions (question_id),
+    question_id VARCHAR NOT NULL,
     split VARCHAR NOT NULL CHECK (split IN ('folds', 'sealed')),
     started_at TIMESTAMP NOT NULL,
     finished_at TIMESTAMP,
@@ -68,18 +98,66 @@ def spec_hash(spec: dict[str, Any]) -> str:
     return hashlib.sha256(json.dumps(spec, sort_keys=True).encode()).hexdigest()
 
 
+def add_lead(conn: duckdb.DuckDBPyConnection, area: str, idea: str, source: str) -> int:
+    """Put an idea in the backlog. Returns the lead id."""
+    row = conn.execute(
+        "INSERT INTO leads (created_at, area, idea, source) VALUES (?, ?, ?, ?) RETURNING lead_id",
+        [datetime.now(UTC), area, idea, source],
+    ).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def unconcluded(conn: duckdb.DuckDBPyConnection) -> list[str]:
+    """Questions with a finished run newer than their last verdict."""
+    rows = conn.execute(
+        """
+        SELECT DISTINCT q.question_id FROM questions q JOIN runs r USING (question_id)
+        WHERE r.finished_at IS NOT NULL
+          AND r.finished_at > coalesce(q.concluded_at, TIMESTAMP '1900-01-01')
+        ORDER BY 1
+        """
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
 def file_question(
     conn: duckdb.DuckDBPyConnection,
     question_id: str,
+    *,
+    area: str,
     hypothesis: str,
     predicted_direction: str,
+    expected_effect: float,
+    mde: float,
     spec: dict[str, Any],
+    lead_id: int | None = None,
 ) -> None:
     """Pre-register a question before any run.
 
+    Args:
+        conn: Registry connection.
+        question_id: Short unique id.
+        area: One of ``AREAS``.
+        hypothesis: The mechanism, in a sentence.
+        predicted_direction: ``positive`` or ``negative``.
+        expected_effect: CRPS gain the mechanism implies if true.
+        mde: Smallest gain the folds can detect, from a planted-effect check.
+        spec: The exact spec the runner will score.
+        lead_id: The backlog lead this question came from, if any.
+
     Raises:
-        RegistryError: If the id exists or an identical spec was already filed.
+        RegistryError: A result still awaits its verdict, the question cannot clear
+            its own power check, or the id or an identical spec was already filed.
     """
+    pending = unconcluded(conn)
+    if pending:
+        raise RegistryError(f"conclude {', '.join(pending)} before filing anything new")
+    if expected_effect < mde:
+        raise RegistryError(
+            f"expected effect {expected_effect} is below the detectable {mde}: "
+            "the folds cannot answer this question"
+        )
     digest = spec_hash(spec)
     clash = conn.execute(
         "SELECT question_id FROM questions WHERE question_id = ? OR spec_hash = ?",
@@ -88,16 +166,115 @@ def file_question(
     if clash:
         raise RegistryError(f"already filed as {clash[0]}: same id or identical spec")
     conn.execute(
-        "INSERT INTO questions VALUES (?, ?, ?, ?, ?, ?)",
+        "INSERT INTO questions (question_id, filed_at, area, hypothesis, "
+        "predicted_direction, expected_effect, mde, spec_json, spec_hash, lead_id) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         [
             question_id,
             datetime.now(UTC),
+            area,
             hypothesis,
             predicted_direction,
+            expected_effect,
+            mde,
             json.dumps(spec, sort_keys=True),
             digest,
+            lead_id,
         ],
     )
+    if lead_id is not None:
+        conn.execute("UPDATE leads SET status = 'filed' WHERE lead_id = ?", [lead_id])
+
+
+def conclude(
+    conn: duckdb.DuckDBPyConnection,
+    question_id: str,
+    *,
+    verdict: str,
+    lesson: str,
+    cause: str | None = None,
+    next_lead: str | None = None,
+) -> int | None:
+    """Record the verdict on a question's latest result. Returns a new lead id, if any.
+
+    Args:
+        conn: Registry connection.
+        question_id: The question to conclude.
+        verdict: One of ``VERDICTS``. ``supported`` means it passed the folds and
+            waits for sealed data.
+        lesson: What the result taught, in a sentence. Required for every verdict.
+        cause: One of ``CAUSES``. Required when the verdict is killed or refuted.
+        next_lead: The follow-up this result suggests; added to the backlog in the
+            same area with source ``lesson``.
+
+    Raises:
+        RegistryError: Missing lesson, or missing cause on a negative verdict.
+    """
+    if not lesson.strip():
+        raise RegistryError("every verdict needs a lesson")
+    if verdict in ("killed", "refuted") and cause is None:
+        raise RegistryError(f"a {verdict} question needs a cause from {CAUSES}")
+    row = conn.execute(
+        "UPDATE questions SET verdict = ?, cause = ?, lesson = ?, concluded_at = ? "
+        "WHERE question_id = ? RETURNING area",
+        [verdict, cause, lesson, datetime.now(UTC), question_id],
+    ).fetchone()
+    if row is None:
+        raise RegistryError(f"{question_id} is not filed")
+    return add_lead(conn, row[0], next_lead, "lesson") if next_lead else None
+
+
+def next_leads(conn: duckdb.DuckDBPyConnection, limit: int = 5) -> list[dict[str, Any]]:
+    """Open leads, least-tested area first, then oldest first."""
+    rows = conn.execute(
+        """
+        WITH tested AS (
+            SELECT q.area, count(r.run_id) AS fold_tests
+            FROM questions q LEFT JOIN runs r ON r.question_id = q.question_id
+                AND r.split = 'folds'
+            GROUP BY q.area
+        )
+        SELECT l.lead_id, l.area, l.idea, l.source, coalesce(t.fold_tests, 0) AS area_tests
+        FROM leads l LEFT JOIN tested t USING (area)
+        WHERE l.status = 'open'
+        ORDER BY area_tests, l.created_at
+        LIMIT ?
+        """,
+        [limit],
+    ).fetchall()
+    cols = ("lead_id", "area", "idea", "source", "area_tests")
+    return [dict(zip(cols, r, strict=True)) for r in rows]
+
+
+def scoreboard(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+    """Per area: tests, passes, sealed looks, confirmations and replication rate.
+
+    Replication rate is confirmed / sealed looks: how often a fold pass held up on
+    data nobody had seen. It is the lab's own grade.
+    """
+    rows = conn.execute(
+        """
+        SELECT q.area,
+            count(DISTINCT q.question_id) AS questions,
+            count(r.run_id) FILTER (WHERE r.split = 'folds') AS fold_tests,
+            count(r.run_id) FILTER (WHERE r.split = 'folds' AND r.passed) AS fold_passes,
+            count(r.run_id) FILTER (WHERE r.split = 'sealed') AS sealed_looks,
+            count(r.run_id) FILTER (WHERE r.split = 'sealed' AND r.passed) AS confirmed,
+            confirmed / nullif(sealed_looks, 0) AS replication_rate
+        FROM questions q LEFT JOIN runs r USING (question_id)
+        GROUP BY q.area ORDER BY q.area
+        """
+    ).fetchall()
+    cols = (
+        "area",
+        "questions",
+        "fold_tests",
+        "fold_passes",
+        "sealed_looks",
+        "confirmed",
+        "replication_rate",
+    )
+    return [dict(zip(cols, r, strict=True)) for r in rows]
 
 
 def budget_left(conn: duckdb.DuckDBPyConnection, year: int) -> int:

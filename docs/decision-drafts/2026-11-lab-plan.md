@@ -145,6 +145,11 @@ confirmed or killed on a sealed season. Agents come last, after that works by ha
   limited to `ste lab` subcommands. `ste lab holdout` is Rob's alone and is logged.
 - Cadence: proposals and reviews can run weekly; scored tests draw on a fixed budget
   per season. New outcome data arrives once a year.
+- Learning and exploring are registry rules, not prompts (added 2026-11-29): a
+  result blocks new filings until it has a verdict, a cause and a lesson; lessons
+  feed a ranked lead backlog; a question must clear its own power check; the
+  scoreboard grades the lab by how often fold passes survive sealed data. Each cycle
+  starts from `next_leads` and the cause counts. See `docs/EXPERIMENT_PROTOCOL.md`.
 
 ## First five questions for the registry
 
