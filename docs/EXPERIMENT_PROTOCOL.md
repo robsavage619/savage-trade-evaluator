@@ -13,7 +13,8 @@ never a per-question choice.
 
 | Item | Rule |
 |---|---|
-| Target | `captured_war` per trade side (`modeling/structural.py`). The player-season bench gets its own row when it exists. |
+| Target | `captured_war` per trade side (`modeling/structural.py`). The player-season bench has its own rule, below. |
+| Bench rule | Off-season bench (`modeling/bench.py`): effect = mean residual (bWAR minus calibrated Marcel) of the group under test minus that of matched stayers, within strata of projection band, age band, pitcher or hitter, and season, weighted by the tested group's count. Standard error by player-cluster bootstrap. Blocks 2011-14, 2015-18, 2019-22, 2023-25 stand in for folds (sign in the predicted direction in at least 3). Same alpha and budget as fold tests. Confirmation: mover-seasons from 2026 on. |
 | Model to beat | The structural model (S0 in r65/r66). The median null (MAE) is reported beside it. |
 | Metric | Paired per-side CRPS gain over S0 (`metrics.crps_empirical`), pooled across folds. |
 | Folds | Expanding window, test seasons 2014, 2015, 2016, 2017, training on trade seasons from 2010 up to the test season. Same as r65/r66. |
