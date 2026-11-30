@@ -33,6 +33,7 @@ from savage_trade_evaluator.ingest import (
     catalog,
     coaches,
     draft,
+    fangraphs_board,
     fangraphs_leaders,
     fangraphs_projections,
     fielding,
@@ -455,6 +456,17 @@ def ingest_spotrac_bonuses(
     configure_logging()
     n = spotrac_bonuses.ingest_range(kind, start, end)
     typer.echo(f"ingested {n} spotrac {kind} bonus rows for {start}-{end}")
+
+
+@ingest_app.command("fangraphs-board")
+def ingest_fangraphs_board(
+    start: int = typer.Option(2017, help="First Board year."),
+    end: int = typer.Option(CURRENT_SEASON, help="Last Board year."),
+) -> None:
+    """Load the cached FanGraphs Board (fetch with scripts/fetch-fg-board.sh) and bridge ids."""
+    configure_logging()
+    n = fangraphs_board.load_cached(start, end)
+    typer.echo(f"loaded {n} Board rows for {start}-{end}")
 
 
 @ingest_app.command("fangraphs-projections")

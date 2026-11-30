@@ -1091,11 +1091,16 @@ CATALOG: tuple[StatSource, ...] = (
         granularity="player-season",
         era_start=2017,
         era_end=None,
-        fetcher="fangraphs.com/api/prospects/board/prospects-list?statType=player&draft=YYYYprospect",
-        primary_columns=("PlayerId", "FV_Current", "ETA_Current", "tool grades"),
+        fetcher="savage_trade_evaluator.ingest.fangraphs_board.load_cached",
+        primary_columns=("fg_player_id", "mlbam_id", "fv", "eta", "birth_date", "sign_bonus"),
+        target_table="fangraphs_board",
+        ingested=True,
         notes=(
-            "The full prospect board: 736 prospects for 2018, 1,254 for 2022, 1,290 for 2026, "
-            "against 50 a year in prospect_rankings. No MLBAM id; bridge on the FanGraphs id."
+            "Ingested 2026-11-29: 10,813 prospect-seasons 2017-2026 via Firecrawl "
+            "(scripts/fetch-fg-board.sh asks for the key), cached under "
+            "data/fangraphs_cache/board/. MLBAM id bridged for 89% (Chadwick FanGraphs id, then "
+            "exact name and birth date). FV agrees with prospect_rankings on 475 of 477 overlaps. "
+            "Birth dates from 2019, signing bonuses mostly from 2020. Full row in raw_json."
         ),
     ),
     StatSource(
