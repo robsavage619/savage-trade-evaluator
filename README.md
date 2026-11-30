@@ -12,10 +12,12 @@ from him before he leaves. The output is a forecast distribution of the WAR each
 side captures, scored on trades the model never saw.
 
 Around the model sits a deadline War Room, a Trade Builder, an organization
-explorer, and a pipeline that refreshes the data every morning and refuses to
-publish when the data looks wrong. It is one person's project, built end to end:
-ingestion, a 430 MB analytical store, a statistical model, its evaluation harness,
-a React front end, and the deployment that keeps it running.
+explorer, a pipeline that refreshes the data every morning and refuses to publish
+when the data looks wrong, and a research lab where agents look for the next
+question every day under rules that stop them from fooling themselves. It is one
+person's project, built end to end: ingestion, a 470 MB analytical store, a
+statistical model, its evaluation harness, a React front end, and the deployment
+that keeps it running.
 
 <p align="center">
   <img src="docs/screenshots/trade-builder.png" alt="Trade Builder: Soto to Tampa Bay for Rasmussen and Caminero, with the forecast distribution, interval, and contract blind spots" width="100%"/>
@@ -25,17 +27,19 @@ a React front end, and the deployment that keeps it running.
 
 1. [At a glance](#at-a-glance)
 2. [What it found](#what-it-found)
-3. [The product](#the-product)
-4. [How the model works](#how-the-model-works)
-5. [Data you can trust on a Tuesday](#data-you-can-trust-on-a-tuesday)
-6. [The constraints that forced the design](#the-constraints-that-forced-the-design)
-7. [Architecture](#architecture)
-8. [Hard problems](#hard-problems)
-9. [How the project evolved](#how-the-project-evolved)
-10. [Known limitations](#known-limitations)
-11. [Running it](#running-it)
-12. [Testing and verification](#testing-and-verification)
-13. [Documentation](#documentation)
+3. [The research lab](#the-research-lab)
+4. [The product](#the-product)
+5. [How the model works](#how-the-model-works)
+6. [Data you can trust on a Tuesday](#data-you-can-trust-on-a-tuesday)
+7. [The constraints that forced the design](#the-constraints-that-forced-the-design)
+8. [Architecture](#architecture)
+9. [Hard problems](#hard-problems)
+10. [How the project evolved](#how-the-project-evolved)
+11. [How this was built](#how-this-was-built)
+12. [Known limitations](#known-limitations)
+13. [Running it](#running-it)
+14. [Testing and verification](#testing-and-verification)
+15. [Documentation](#documentation)
 
 ---
 
@@ -48,9 +52,10 @@ a React front end, and the deployment that keeps it running.
 | **Holdout** | 2018-2021, 1,100 trade sides, trained on pre-2018 only |
 | **Beat the median null by** | 4.3% on MAE (1.079 vs 1.127) |
 | **Beat the training distribution by** | 11.1% on CRPS (0.867 vs 0.975), with 91.5% of outcomes inside the 90% interval |
-| **Data** | 61 cataloged sources (45 ingested), 58 tables and 44 views in one DuckDB file, 854,000 transaction legs |
-| **Code** | 23 ingest modules, 85 scripts, 188 test functions, 13,400 lines of TypeScript, 10 routes |
-| **Runs** | Daily at 05:30 on an always-on Mac, behind 24 quality gates, served on a private tailnet |
+| **Research lab** | One question scored so far: players who change clubs in the off-season miss projection by 0.077 WAR a season more than players who stay. Passed the first screen, not yet confirmed. |
+| **Data** | 63 cataloged sources (49 ingested), 61 tables and 44 views in one DuckDB file, 854,000 transaction legs |
+| **Code** | 26 ingest modules, 85 scripts, 233 test functions, 14,000 lines of TypeScript, 10 screens |
+| **Runs** | Data refresh daily at 05:30 behind 24 quality gates, research cycle at 07:30, on an always-on Mac, served on a private tailnet |
 
 ---
 
@@ -78,6 +83,65 @@ lands, and was 43% zeros. Details and every intermediate table:
 <p align="center">
   <img src="docs/img/context.png" alt="Context tests: every pre-registered context spec has a 99% interval that straddles zero, while a planted 10% effect clears it" width="100%"/>
 </p>
+
+The 2018-2021 holdout has now been scored twice (see the classifier fix below), so
+it is a reported number and no longer a confirming one. Confirmation for this
+target waits on trades from 2022 on, whose five-year windows close after 2027.
+
+---
+
+## The research lab
+
+The model above answers one question. The lab is how the next ones get asked
+without repeating the mistake that produced the 28.2% claim.
+
+```mermaid
+flowchart LR
+  A[Specialist agent explores data through 2013] --> B[Leads]
+  B --> C[Proposal]
+  C --> D[Blind methodologist: approve, revise or reject]
+  D --> E[Owner pre-registers and scores once]
+  E --> F[Verdict, cause, lesson]
+  F --> B
+```
+
+**The rules are enforced in code, not asked for.**
+
+- **Pre-registration.** A question states its direction, expected effect and the
+  smallest effect the data can detect. If the expected effect is below that, it is
+  refused before it can spend anything.
+- **A test budget.** 20 scored tests a year at a corrected alpha of 0.0025. A run
+  is reserved before it is scored, so a crash still counts.
+- **One look at sealed data.** The 2018-2021 holdout cannot be spent on a lab question.
+  Confirmation comes from seasons and trade cohorts nobody has opened.
+- **Learning is mandatory.** Once a question has a result, nothing new can be
+  filed until it has a verdict, a cause and one sentence of what it taught.
+- **Scored code must be committed.** A result's logged commit has to identify the
+  code that produced it, on the laptop and on the deployed copy.
+
+**The agents.** A specialist (talent and aging, club context, or contracts and
+prospects, rotating daily) explores a separate database cut at the end of 2013,
+with a filtered set of baseball books and notes. A methodologist on a stronger
+model sees only what the specialist filed, never its working, and runs only when
+there is a proposal. Neither can score a test or edit a file. Their database and
+reading set hold no results after 2013; the one exception is the written lessons
+of questions already scored, which they are shown on purpose. A charter asks them to hunt for an edge a front office could
+act on: which decision it changes, who is mispricing it, and how big it is.
+Details: [`docs/lab/CHARTER.md`](docs/lab/CHARTER.md) and the
+[plan](docs/decision-drafts/2026-11-lab-plan.md).
+
+**First results, stated carefully.**
+
+| Result | Status |
+|---|---|
+| Off-season movers miss a calibrated projection by 0.077 WAR a season more than matched stayers (SE 0.018; 5,608 movers against 13,608 stayers, 2011-2025; negative in all four season blocks) | Passed the first screen. Not confirmed until the 2026 season is opened. It also read some rows that a stricter seal, added the same day, now excludes. |
+| The gap sits in free-agent departures and waiver claims, not trades | Seen after the fact. Too small to test on any season not already looked at. |
+| Whether free-agent pay already prices it | Not tested: the smallest pay gap the data could detect was about 27%, against a gap of interest of 8%. No test spent. |
+| The projection used as the yardstick: next-season WAR error of 0.637 against 0.759 for the first version and 0.732 for "same as last year" (graded 2010-2025) | It only ties the first version on established players. |
+
+The first agent cycles ran on 2026-11-29 and logged about two dozen leads. Several
+are recorded dead ends, which is useful: later agents are shown them so nobody
+repeats the hunt.
 
 ---
 
@@ -268,12 +332,13 @@ exact-zero case and the skew are visible instead of smoothed into a bell curve.
 
 ## Data you can trust on a Tuesday
 
-Every source is public. 61 sources are cataloged in
-[`ingest/catalog.py`](src/savage_trade_evaluator/ingest/catalog.py): 45 ingested,
-12 available but not wired, 4 blocked, each with the reason. Statcast comes from
+Every source is public. 63 sources are cataloged in
+[`ingest/catalog.py`](src/savage_trade_evaluator/ingest/catalog.py): 49 ingested,
+10 available but not wired, 4 blocked, each with the reason. Statcast comes from
 Baseball Savant, WAR and contracts from Baseball-Reference, transactions, rosters,
-standings and free agency from the MLB Stats API, Steamer projections and prospect
-grades from FanGraphs, payroll from Spotrac.
+fielding, standings and free agency from the MLB Stats API, Steamer projections and
+the full prospect board from FanGraphs, payroll, contracts and signing bonuses from
+Spotrac.
 
 A daily job on an always-on Mac runs at 05:30:
 
@@ -322,7 +387,7 @@ rate-limits to about 20 requests a minute; FanGraphs blocks scrapers outright.
 So: one adapter per source, raw pulls cached to disk, ingests restartable by
 season, and fetchers that refuse partial results instead of writing them.
 
-**One person, one database file, no server.** A single DuckDB file with 58 tables
+**One person, one database file, no server.** A single DuckDB file with 61 tables
 and 44 views. The front end reads committed JSON exports and never talks to Python
 at runtime, so the product runs from a clone with no database and no keys. DuckDB
 holds an exclusive write lock, so ingests serialize and everything else opens
@@ -334,19 +399,21 @@ read-only.
 
 ```
 src/savage_trade_evaluator/
-  ingest/        23 modules: an adapter per source, the catalog (61 sources), a shared fetch helper
+  ingest/        26 modules: an adapter per source, the catalog (63 sources), a shared fetch helper
   storage/       DuckDB schema (v39), views, the upsert helper that keeps
                  current-season rows fresh
-  modeling/      structural.py is the production model; v3.py and friends are
-                 the earlier Bayesian model, kept as the comparison
+  modeling/      structural.py is the production model; registry.py enforces the
+                 lab's rules; bench.py and marcel.py build the player-season bench;
+                 v3.py and friends are the earlier Bayesian model, kept as the comparison
+  lab.py         builds the agents' sealed database and reading set
   quality.py     the gates
   refresh.py     the daily job: ingest, gate, export, build, swap, status
-  cli.py         the `ste` command line (score-trade, suggest-trades, ingest, ...)
-scripts/         85 scripts: benchmarks, experiments (r33 to r66), exports
+  cli.py         the `ste` command line (score-trade, suggest-trades, ingest, lab, ...)
+scripts/         85 scripts: benchmarks, experiments (r33 to r68), exports
 frontend/        React + TypeScript app; src/data holds the committed exports
-deploy/          launchd plists, the static server, the deploy script
-docs/            evaluation, architecture, research log, revalidation reports
-tests/           188 test functions
+deploy/          launchd jobs (refresh, web, lab), the static server, deploy and sync scripts
+docs/            evaluation, protocol, lab charter, architecture, research log, revalidation
+tests/           233 test functions
 ```
 
 ---
@@ -498,6 +565,36 @@ the lockfile, fixed with a user-local install that touches nothing system-wide.
 
 </details>
 
+<details>
+<summary><b>A migration that quietly deleted fifteen seasons</b></summary>
+
+<br>
+
+A key change rebuilt the contracts table on the assumption it could simply be
+re-scraped. Only the current season was. Nothing failed: the dollars-per-WAR curve
+fell back to a hand-set table that runs about 20% higher than what the data says,
+and the catalog went on reporting the old row count. Found by counting rows per
+season during an audit. The history is restored, the scraper now backs off on rate
+limits, and a season it cannot finish raises an error instead of reporting success.
+
+</details>
+
+<details>
+<summary><b>A sealed sandbox that was not sealed</b></summary>
+
+<br>
+
+The first version of the research agents had a short list of allowed commands and
+looked sealed. A reviewer with no stake in it found that the repository's own
+settings file widened that list, and that a data file in the front end held realized
+results for trades the agents must never see. Later reviews found the same leak
+through the notes folder. The agents now run with all settings files ignored, a
+handful of exact commands, file access limited to copies made for them, and a
+database that stops at 2013. Each claim was then attacked with a probe before it
+was believed.
+
+</details>
+
 ---
 
 ## How the project evolved
@@ -510,12 +607,13 @@ the lockfile, fixed with a user-local install that touches nothing system-wide.
 | Nov 12, 2026 | **The benchmark correction.** The 28.2% beat is shown to be in-sample against the wrong null. The target is redefined to captured WAR, and the structural two-part model is built from the baseline up and promoted. |
 | Nov 12, 2026 | **One brain.** The same forecast on both screens, a contract blind-spot panel, Baseball-Reference salaries, and free-agent and projection ingests. |
 | Nov 12, 2026 | **The daily refresh.** Quality gates, atomic site swap, status footer, and a deployment that runs without anyone at the keyboard. |
+| Nov 29, 2026 | **The research lab.** A plan reviewed by four independent reviewers, a scoring contract, a question registry, a calibrated projection, the player-season bench, the first scored question, and a daily agent cycle behind a sealed database. |
 
 ---
 
 ## How this was built
 
-I set the questions, the pre-registration rule (write the test down before running it), and the decision to publish the result that rejected my original thesis. Claude Code wrote most of the code inside that process, which the commit trailers show. The checks that do not depend on a model are the test suite and CI, a holdout the model never trained on, and data-quality gates that refuse to publish bad data.
+I set the questions, the pre-registration rule (write the test down before running it), and the decision to publish the result that rejected my original thesis. Claude Code wrote most of the code inside that process, which the commit trailers show. Designs and deploy steps were also put to separate reviewer agents that were not shown the author's reasoning, and several were sent back. The checks that do not depend on a model are the test suite and CI, a holdout the model never trained on, and data-quality gates that refuse to publish bad data.
 
 ## Known limitations
 
@@ -540,6 +638,16 @@ I set the questions, the pre-registration rule (write the test down before runni
   a separate line marked unvalidated.
 - **Spotrac contract terms lag.** The daily run marks them degraded rather than
   blocking on them.
+- **Nothing from the lab is confirmed.** One question has passed the first
+  screen. Its yardstick is the project's own projection, not Steamer or ZiPS, for
+  which there is no public history.
+- **The first screen's folds are reused data.** The budget and alpha correction
+  limit the damage; only sealed seasons settle a question.
+- **Public data only.** No pitch tracking beyond season summaries, no medical or
+  scouting reports. The lab aims at rules, markets and process for that reason.
+- **The agents know baseball history.** Their database stops at 2013, but the
+  models themselves do not forget later seasons. The guard against that is
+  pre-registration and confirmation on data not yet played.
 - **Front-end tests are thin.** The only automated check beyond `tsc` is
   `npm run check:structural`; the rest is checked by the type system and by looking.
 
@@ -571,6 +679,13 @@ uv run python scripts/refresh_daily.py --gates-only   # run the gates against wh
 uv run python scripts/benchmark_vs_naive.py           # the GO gate: exits nonzero on failure
 ```
 
+The lab:
+
+```bash
+uv run ste lab snapshot                      # rebuild the agents' sealed database
+uv run ste lab brief                         # budget, leads, dead ends, lessons
+```
+
 Deploying to an always-on Mac (launchd, Tailscale, the status file) is in
 [`docs/imac-cutover.md`](docs/imac-cutover.md).
 
@@ -583,7 +698,7 @@ Deploying to an always-on Mac (launchd, Tailscale, the status file) is in
 | `scripts/benchmark_vs_naive.py` | The GO gate. Exits nonzero if the production model loses to any baseline or coverage drops under 80%. |
 | `npm run check:structural` | The TypeScript forecast against 55 Python-computed golden cases; fails if they diverge. |
 | CI on every push to `main` | `ruff format --check`, `ruff check`, `pyright`, `pytest`. |
-| 188 test functions | Parsers tested against real payloads, the upsert helper, the quality gates, the refresh status, schema DDL. |
+| 233 test functions | Parsers tested against real payloads, the upsert helper, the quality gates, the refresh status, schema DDL, the registry's rules, and what the agents' database does and does not contain. |
 | Quality gates | Run on every daily refresh against the database itself. |
 | Revalidation reports | Model-touching changes are revalidated against the protocol and the report is committed with its git SHA. |
 
@@ -594,6 +709,9 @@ Deploying to an always-on Mac (launchd, Tailscale, the status file) is in
 | Doc | What it covers |
 |---|---|
 | [`docs/evaluation.md`](docs/evaluation.md) | Benchmark design, the target redefinition, R-64 to R-66, every table |
+| [`docs/EXPERIMENT_PROTOCOL.md`](docs/EXPERIMENT_PROTOCOL.md) | The scoring contract: budget, alpha, seals, learning and exploration rules |
+| [`docs/lab/CHARTER.md`](docs/lab/CHARTER.md) | What the research agents are for and what counts as a lead worth chasing |
+| [`docs/decision-drafts/2026-11-lab-plan.md`](docs/decision-drafts/2026-11-lab-plan.md) | The lab plan, what reviewers broke, and what changed |
 | [`docs/architecture.md`](docs/architecture.md) | Module layout, CLI surface, the ingest-to-product path |
 | [`docs/STATS_CATALOG.md`](docs/STATS_CATALOG.md) | Every data source, its status, and row counts |
 | [`docs/research/`](docs/research/README.md) | The experiment log, mostly nulls |
