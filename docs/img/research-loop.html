@@ -1,0 +1,110 @@
+<!doctype html>
+<!-- Source of research-loop.png. Render at 1600 x 820 with headless Chrome. -->
+<meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600;700&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { width: 1600px; height: 820px; overflow: hidden; background: #07080f; }
+  body { font-family: Jost, sans-serif; color: #e8eaf2; position: relative; }
+  .mono { font-family: "DM Mono", monospace; }
+  .abs { position: absolute; }
+  .eyebrow { font: 500 13px "DM Mono", monospace; letter-spacing: .14em; color: #ff8a3d; }
+  h1 { font-size: 31px; font-weight: 600; letter-spacing: -.005em; }
+  .sub { font-size: 17px; color: #8f96b0; }
+
+  .zone { border-radius: 18px; border: 1px solid #1b2033; }
+  .zone-a { background: linear-gradient(180deg, #0d1120, #0a0d18); }
+  .zone-b { background: linear-gradient(180deg, #17110e, #0e0b0b); border-color: #3a2619; }
+  .zlabel { font: 500 12px "DM Mono", monospace; letter-spacing: .14em; color: #6f779a; }
+  .zone-b .zlabel { color: #b9825a; }
+
+  .card { position: absolute; width: 236px; height: 238px; border-radius: 14px;
+          background: #12162a; border: 1px solid #232a44; padding: 22px 20px; }
+  .card .n { font: 500 12px "DM Mono", monospace; color: #6f779a; letter-spacing: .12em; }
+  .card h2 { font-size: 21px; font-weight: 600; margin: 10px 0 10px; }
+  .card p { font-size: 15.5px; line-height: 1.42; color: #aab0c8; }
+  .card .tag { position: absolute; left: 20px; bottom: 18px; font: 400 12.5px "DM Mono", monospace; color: #6f779a; }
+  .card.review { border-color: #4f6bd8; background: linear-gradient(180deg, #151c3a, #11162c); }
+  .card.review .n, .card.review .tag { color: #8ea2f0; }
+  .card.score { border-color: #ff8a3d; background: linear-gradient(180deg, #24170f, #17110f); }
+  .card.score .n, .card.score .tag { color: #ff8a3d; }
+  .card.learn { border-color: #3ecf8e; background: linear-gradient(180deg, #0f231d, #0d1716); }
+  .card.learn .n, .card.learn .tag { color: #3ecf8e; }
+
+  .rule { position: absolute; top: 672px; height: 106px; width: 360px; border-radius: 14px;
+          background: #0e1120; border: 1px solid #1e2438; padding: 18px 20px; }
+  .rule b { display: block; font: 500 26px "DM Mono", monospace; color: #e8eaf2; margin-bottom: 6px; }
+  .rule span { font-size: 15px; color: #8f96b0; line-height: 1.35; display: block; }
+</style>
+
+<div class="abs eyebrow" style="left:49px; top:40px">THE RESEARCH LAB</div>
+<h1 class="abs" style="left:49px; top:66px">Agents look for the next question. They never get to grade it.</h1>
+<div class="abs sub" style="left:49px; top:114px">A daily loop of exploration and blind review, with scoring, sealed data and the test budget kept out of the agents' reach.</div>
+
+<div class="abs zone zone-a" style="left:49px; top:166px; width:860px; height:386px"></div>
+<div class="abs zlabel" style="left:73px; top:188px">AGENTS &nbsp;·&nbsp; DAILY &nbsp;·&nbsp; DATA THROUGH 2013 ONLY</div>
+<div class="abs zone zone-b" style="left:929px; top:166px; width:622px; height:386px"></div>
+<div class="abs zlabel" style="left:953px; top:188px">OWNER &nbsp;·&nbsp; PRE-REGISTERED &nbsp;·&nbsp; LATER SEASONS</div>
+
+<div class="card" style="left:73px; top:226px">
+  <div class="n">01 &nbsp;EXPLORE</div>
+  <h2>Specialist</h2>
+  <p>Talent and aging, club context, or contracts. Hunts for an edge a front office could act on.</p>
+  <div class="tag">rotates daily</div>
+</div>
+<div class="card" style="left:361px; top:226px">
+  <div class="n">02 &nbsp;RECORD</div>
+  <h2>Leads</h2>
+  <p>The mechanism, who misprices it, and its size. Dead ends are kept so nobody repeats them.</p>
+  <div class="tag">one proposal a day, at most</div>
+</div>
+<div class="card review" style="left:649px; top:226px">
+  <div class="n">03 &nbsp;CHALLENGE</div>
+  <h2>Blind methodologist</h2>
+  <p>A stronger model that never sees the specialist's working. Approves, revises or rejects.</p>
+  <div class="tag">runs only on a proposal</div>
+</div>
+<div class="card score" style="left:967px; top:226px">
+  <div class="n">04 &nbsp;SCORE</div>
+  <h2>One logged run</h2>
+  <p>Hypothesis, direction and detectable size are filed first. The run is counted even if it crashes.</p>
+  <div class="tag">committed code only</div>
+</div>
+<div class="card learn" style="left:1255px; top:226px; width:272px">
+  <div class="n">05 &nbsp;LEARN</div>
+  <h2>Verdict and lesson</h2>
+  <p>Nothing new is filed until the result has a verdict, a cause and one sentence of what it taught.</p>
+  <div class="tag">confirmed only on sealed data</div>
+</div>
+
+<svg class="abs" style="left:0; top:0" width="1600" height="820" viewBox="0 0 1600 820" fill="none">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1 L8 5 L1 9" stroke="#ff8a3d" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+    <marker id="g" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1 1 L8 5 L1 9" stroke="#3ecf8e" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+    </marker>
+  </defs>
+  <g stroke="#ff8a3d" stroke-width="2.4" stroke-linecap="round" marker-end="url(#a)">
+    <path d="M316 333 H352"/>
+    <path d="M604 333 H640"/>
+    <path d="M892 333 H958"/>
+    <path d="M1210 333 H1246"/>
+  </g>
+  <path d="M1391 466 V492 C1391 508 1381 518 1365 518 H495 C479 518 479 508 479 492 V474"
+        stroke="#3ecf8e" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="1 8" marker-end="url(#g)"/>
+</svg>
+<div class="abs mono" style="left:760px; top:527px; font-size:13px; color:#3ecf8e">every lesson can open the next lead</div>
+
+<div class="abs eyebrow" style="left:49px; top:640px">ENFORCED IN CODE, NOT ASKED FOR</div>
+<div class="rule" style="left:49px"><b>20</b><span>scored tests a year, at a corrected alpha of 0.0025</span></div>
+<div class="rule" style="left:429px"><b>1</b><span>look at sealed data per question, ever</span></div>
+<div class="rule" style="left:809px"><b>0</b><span>tests an agent can run, files it can edit, or settings it can load</span></div>
+<div class="rule" style="left:1189px; width:362px"><b>2013</b><span>last season in the agents' database; later years are for tests and confirmation</span></div>
+
+<div class="abs" style="left:49px; top:566px; width:1502px; height:50px; border-radius:12px; background:#0e1120; border:1px solid #1e2438; display:flex; align-items:center; gap:14px; padding:0 20px; font-size:15.5px; color:#8f96b0">
+  <span class="mono" style="color:#ff8a3d; font-size:13px; letter-spacing:.14em">FIRST RESULT</span>
+  <span style="color:#e8eaf2">Off-season movers miss projection by 0.077 WAR a season more than players who stay.</span>
+  <span>Passed the first screen. Not yet confirmed.</span>
+</div>

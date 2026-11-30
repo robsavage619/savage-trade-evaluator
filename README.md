@@ -95,15 +95,9 @@ target waits on trades from 2022 on, whose five-year windows close after 2027.
 The model above answers one question. The lab is how the next ones get asked
 without repeating the mistake that produced the 28.2% claim.
 
-```mermaid
-flowchart LR
-  A[Specialist agent explores data through 2013] --> B[Leads]
-  B --> C[Proposal]
-  C --> D[Blind methodologist: approve, revise or reject]
-  D --> E[Owner pre-registers and scores once]
-  E --> F[Verdict, cause, lesson]
-  F --> B
-```
+<p align="center">
+  <img src="docs/img/research-loop.png" alt="The research loop: a daily specialist explores data through 2013 and records leads, a blind methodologist approves, revises or rejects proposals, the owner scores once in a logged run, and every verdict and lesson can open the next lead" width="100%"/>
+</p>
 
 **The rules are enforced in code, not asked for.**
 
