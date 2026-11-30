@@ -1,37 +1,88 @@
 #!/bin/zsh
 # launchd entry point (com.savage.ste-lab): the daily research cycle on the iMac.
-# 1. waits for the 05:30 refresh to release trades.db, 2. rebuilds lab.db,
-# 3. runs deploy/jobs/lab.md headless. Log: data/lab/lab.log.
-# Token: the one savage-health-center's jobs use (~/.config/shc/claude-oauth), unless
-# STE_CLAUDE_TOKEN_FILE points elsewhere. Modelled on savage-health-center/deploy/run-job.sh.
+#   1. wait for the 05:30 refresh to release trades.db, 2. rebuild lab.db,
+#   3. today's specialist (sonnet, high), 4. the methodologist (opus, high), only if a
+#   proposal is pending. Log: data/lab/lab.log.
+# Each agent runs with --restricted: user, project and local settings (their allow
+# lists and hooks) are ignored, Bash exists only for the exact lab_agent.py commands
+# listed, and file reads are confined to a bare work dir (copies of the charter and
+# protocol) plus the vault. Nothing an agent can run opens trades.db, data/, or scores.
+# Token: savage-health-center's (~/.config/shc/claude-oauth) unless STE_CLAUDE_TOKEN_FILE
+# says otherwise; STE_LAB_LOCAL_LOGIN=1 uses this machine's own login (dry runs).
 set -u
 cd "$(dirname "$0")/.."
+REPO=$PWD
 export HOME="$(eval echo ~"$(id -un)")"
 # launchd's PATH is bare; ~/.local/bin is where the native installer links `claude`.
 export PATH="$HOME/.local/bin:$HOME/.local/node/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-export TMPDIR="$PWD/data/lab/tmp/"
+export TMPDIR="$REPO/data/lab/tmp/"
+export MPLCONFIGDIR="$TMPDIR"
 mkdir -p "$TMPDIR"
-log="$PWD/data/lab/lab.log"
+log="$REPO/data/lab/lab.log"
 say() { echo "$*" >> "$log"; }
 say "=== $(date '+%F %T') lab"
 
 command -v claude >/dev/null || { say "claude not found on PATH"; say "=== exit 127"; exit 127; }
-token_file="${STE_CLAUDE_TOKEN_FILE:-$HOME/.config/shc/claude-oauth}"
-[ -f "$token_file" ] || { say "no token at $token_file"; say "=== exit 1"; exit 1; }
-export CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '[:space:]' < "$token_file")
+if [ "${STE_LAB_LOCAL_LOGIN:-0}" != 1 ]; then
+  token_file="${STE_CLAUDE_TOKEN_FILE:-$HOME/.config/shc/claude-oauth}"
+  [ -f "$token_file" ] || { say "no token at $token_file"; say "=== exit 1"; exit 1; }
+  export CLAUDE_CODE_OAUTH_TOKEN=$(tr -d '[:space:]' < "$token_file")
+fi
+# An API key in the environment overrides the OAuth login and broke the first dry run.
+unset ANTHROPIC_API_KEY
 
-# The refresh holds DuckDB's write lock; the snapshot needs a read. Wait up to an hour.
+# The refresh holds DuckDB's write lock; the snapshot needs a read. Wait up to an hour,
+# but only for a lock: any other failure stops the cycle with its own message.
 for i in {1..60}; do
-  uv run ste lab snapshot >> "$log" 2>&1 && break
+  out=$(uv run ste lab snapshot 2>&1) && { say "$out"; break; }
+  if ! print -r -- "$out" | grep -q "Conflicting lock"; then
+    say "$out"; say "snapshot failed (not a lock), cycle skipped"; say "=== exit 2"; exit 2
+  fi
   [ "$i" -eq 60 ] && { say "trades.db still locked after an hour, cycle skipped"; say "=== exit 2"; exit 2; }
   sleep 60
 done
 
-claude -p "$(cat deploy/jobs/lab.md)" \
-  --model sonnet --effort high \
-  --allowedTools "Read,Grep,Glob,Agent,Bash(uv run ste lab:*)" \
-  --add-dir "$HOME/Vault/savage_vault" \
-  --max-turns 150 < /dev/null >> "$log" 2>&1
+WORK="$REPO/data/lab/work"
+rm -rf "$WORK"
+mkdir -p "$WORK/docs/lab"
+cp docs/lab/CHARTER.md "$WORK/docs/lab/"
+cp docs/EXPERIMENT_PROTOCOL.md "$WORK/docs/"
+AGENT="uv run --project $REPO python $REPO/scripts/lab_agent.py"
+VAULT="$HOME/Vault/savage_vault"
+
+areas=(talent_aging club_context contracts_prospects)
+area=${areas[$(( $(date +%j | sed 's/^0*//') % 3 + 1 ))]}
+
+run_agent() {  # run_agent <model> <prompt file> <allowed commands...>
+  local model=$1 prompt=$2; shift 2
+  local allowed="Read"
+  for c in "$@"; do allowed="$allowed,Bash($AGENT $c)"; done
+  # The charter and protocol go in the prompt itself: the first dry run's specialist
+  # looked for them by repo path, outside the sandbox, and worked without them.
+  local text="$(sed -e "s#__AREA__#$area#g" -e "s#__AGENT__#$AGENT#g" "$REPO/deploy/jobs/$prompt")
+
+---- docs/lab/CHARTER.md (already loaded; no need to read it) ----
+$(cat "$REPO/docs/lab/CHARTER.md")
+
+---- docs/EXPERIMENT_PROTOCOL.md, scoring contract (already loaded) ----
+$(sed -n '1,/^## Motivation/p' "$REPO/docs/EXPERIMENT_PROTOCOL.md")"
+  (cd "$WORK" && claude -p "$text" --restricted --strict-mcp-config \
+    --model "$model" --effort high --tools "Bash,Read" --allowedTools "$allowed" \
+    --add-dir "$VAULT" --max-turns 120 < /dev/null >> "$log" 2>&1)
+}
+
+say "--- specialist: $area"
+run_agent sonnet lab-specialist.md "brief" "query:*" "lead $area:*" "propose:*"
 rc=$?
+say "--- specialist exit $rc"
+
+if $=AGENT pending >> "$log" 2>&1; then
+  say "--- methodologist"
+  run_agent opus lab-methodologist.md "brief" "query:*" "rule:*"
+  say "--- methodologist exit $?"
+fi
+
+say "--- registry after the cycle (checked here, not taken from the agents)"
+$=AGENT brief >> "$log" 2>&1
 say "=== exit $rc"
 exit $rc
