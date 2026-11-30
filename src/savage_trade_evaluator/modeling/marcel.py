@@ -44,6 +44,40 @@ REGRESSION_WEIGHT: float = 1.0  # light regression toward replacement level
 REPLACEMENT_WAR: float = 0.2  # league-average WAR per 600 PA (full season proxy)
 
 
+# Calibrated one-season projection (scripts/r67_marcel_calibration.py): OLS of
+# season-Y bWAR on the three prior seasons and two age hinges, fit on 1990-2009
+# target seasons. Graded 2010-2025: MAE 0.637 vs 0.759 for the hand-set version
+# above and 0.732 for last season's WAR. It only ties the hand-set version on
+# players with prior-season WAR >= 1 (1.378 vs 1.380).
+CALIBRATED_LAGS: tuple[float, float, float] = (0.4121, 0.2114, 0.1068)
+CALIBRATED_UNDER_27: float = 0.1140
+CALIBRATED_OVER_30: float = -0.0326
+CALIBRATED_INTERCEPT: float = 0.1627
+
+
+def calibrated_projection(
+    war_t1: float | None, war_t2: float | None, war_t3: float | None, age: float
+) -> float:
+    """Project next-season bWAR. A missing season counts as 0 WAR, not as absent.
+
+    Args:
+        war_t1: WAR in the season before the projected one, or None if no MLB time.
+        war_t2: WAR two seasons before, or None.
+        war_t3: WAR three seasons before, or None.
+        age: Age in the projected season (season minus birth year).
+
+    Returns:
+        Projected bWAR for the season.
+    """
+    lags = (war_t1 or 0.0, war_t2 or 0.0, war_t3 or 0.0)
+    return (
+        sum(c * w for c, w in zip(CALIBRATED_LAGS, lags, strict=True))
+        + CALIBRATED_UNDER_27 * max(27.0 - age, 0.0)
+        + CALIBRATED_OVER_30 * max(age - 30.0, 0.0)
+        + CALIBRATED_INTERCEPT
+    )
+
+
 def _age_adjustment(age_at_trade: float, year_offset: int) -> float:
     """Age-curve WAR delta for a given year relative to trade season.
 
