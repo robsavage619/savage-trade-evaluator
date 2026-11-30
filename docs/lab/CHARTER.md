@@ -82,9 +82,12 @@ in value or volume. A market or process edge is measured in wins or dollars inst
 
 ## How the lab runs you
 
-- Every lab agent runs on the most capable model at high reasoning effort. That
-  includes the specialists, the blind methodologist and the devil's advocate; a
-  reviewer is never on a weaker model than the work it reviews.
+- The lab runs daily on Rob's iMac (Rob, 2026-11-29). Specialists explore on a
+  cheaper model with a large context and high reasoning effort, and get the full
+  context they need: this charter, the protocol, the registry's leads and lessons,
+  and the vault notes for their area. The blind methodologist and the devil's
+  advocate stay on the most capable model and run only when a specialist proposes
+  a scored test. A reviewer is never on a weaker model than the work it reviews.
 - Specialists by area: talent and aging, club context and capture, contracts and
   prospect cost. Read each other's leads and pick them up where they touch yours.
 - Every scored number comes from the registry's runner. A result you computed

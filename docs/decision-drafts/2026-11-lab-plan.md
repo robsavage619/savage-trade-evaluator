@@ -137,8 +137,15 @@ confirmed or killed on a sealed season. Agents come last, after that works by ha
 ## Phase 5: the agent loop (2 to 3 days, only after Phases 1 and 2)
 
 - Three specialists: player talent and aging; club context and capture; contracts
-  and prospect cost. Every agent reads `docs/lab/CHARTER.md` first and runs on the
-  most capable model at high effort, reviewers included (Rob, 2026-11-29).
+  and prospect cost. Every agent reads `docs/lab/CHARTER.md` first.
+- Runtime (Rob, 2026-11-29, supersedes "all agents on the top model"): daily on the
+  iMac; specialists on a cheaper large-context model, the blind methodologist and
+  devil's advocate on the top model, run only when a scored test is proposed. This
+  reverses Phase 0 decision 2 for the lab's runner. Conditions carried over from the
+  referee: read a snapshot copied after the 05:30 refresh, never the live trades.db;
+  registry and lab state under `data/`, which the deploy's rsync skips; the iMac's
+  Intel stack is the reference for scores. Unconfirmed: that the iMac can run
+  headless Claude sessions at all; check before building the job.
 - Agents write no Python. A new feature is a SQL SELECT stored in the registry; the
   methodologist sees the SQL, coverage and fold n, never the score.
 - Enforcement, not instruction: agents get a `lab.db` export with trade sides from
