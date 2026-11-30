@@ -84,7 +84,22 @@ CREATE TABLE IF NOT EXISTS runs (
     passed BOOLEAN,
     error VARCHAR
 );
+-- Which data a run read: a lab.db snapshot id or a trades.db stamp. Added after q001.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS snapshot VARCHAR;
+-- A specialist proposes a lead for a scored test; the methodologist rules on it.
+CREATE SEQUENCE IF NOT EXISTS review_id_seq;
+CREATE TABLE IF NOT EXISTS reviews (
+    review_id INTEGER PRIMARY KEY DEFAULT nextval('review_id_seq'),
+    lead_id INTEGER NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    author VARCHAR NOT NULL,
+    kind VARCHAR NOT NULL CHECK (kind IN ('proposal', 'ruling')),
+    verdict VARCHAR CHECK (verdict IN ('approve', 'revise', 'reject')),
+    body VARCHAR NOT NULL
+);
 """
+
+RULINGS = ("approve", "revise", "reject")
 
 
 class RegistryError(RuntimeError):
@@ -313,7 +328,65 @@ def per_test_alpha() -> float:
     return FAMILY_ALPHA / YEARLY_TEST_BUDGET
 
 
-def open_run(conn: duckdb.DuckDBPyConnection, question_id: str, split: Split, git_sha: str) -> int:
+def propose(conn: duckdb.DuckDBPyConnection, lead_id: int, author: str, body: str) -> None:
+    """A specialist asks for a scored test of a lead: mechanism, size, decision.
+
+    Raises:
+        RegistryError: If the lead is not open.
+    """
+    row = conn.execute("SELECT status FROM leads WHERE lead_id = ?", [lead_id]).fetchone()
+    if row is None or row[0] != "open":
+        raise RegistryError(f"lead {lead_id} is not open")
+    conn.execute(
+        "INSERT INTO reviews (lead_id, created_at, author, kind, body) "
+        "VALUES (?, ?, ?, 'proposal', ?)",
+        [lead_id, datetime.now(UTC), author, body],
+    )
+
+
+def pending_proposals(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
+    """Proposals with no ruling after them, oldest first."""
+    rows = conn.execute(
+        """
+        SELECT p.lead_id, p.created_at, p.author, p.body, l.area, l.idea
+        FROM reviews p JOIN leads l USING (lead_id)
+        WHERE p.kind = 'proposal' AND NOT EXISTS (
+            SELECT 1 FROM reviews r
+            WHERE r.lead_id = p.lead_id AND r.kind = 'ruling' AND r.created_at > p.created_at
+        )
+        ORDER BY p.created_at
+        """
+    ).fetchall()
+    cols = ("lead_id", "created_at", "author", "proposal", "area", "idea")
+    return [dict(zip(cols, r, strict=True)) for r in rows]
+
+
+def rule(
+    conn: duckdb.DuckDBPyConnection, lead_id: int, author: str, verdict: str, body: str
+) -> None:
+    """The methodologist's ruling on a pending proposal.
+
+    Raises:
+        RegistryError: Unknown verdict, or no pending proposal for the lead.
+    """
+    if verdict not in RULINGS:
+        raise RegistryError(f"verdict must be one of {RULINGS}")
+    if not any(p["lead_id"] == lead_id for p in pending_proposals(conn)):
+        raise RegistryError(f"lead {lead_id} has no pending proposal")
+    conn.execute(
+        "INSERT INTO reviews (lead_id, created_at, author, kind, verdict, body) "
+        "VALUES (?, ?, ?, 'ruling', ?, ?)",
+        [lead_id, datetime.now(UTC), author, verdict, body],
+    )
+
+
+def open_run(
+    conn: duckdb.DuckDBPyConnection,
+    question_id: str,
+    split: Split,
+    git_sha: str,
+    snapshot: str | None = None,
+) -> int:
     """Reserve a run before scoring. Returns the run id.
 
     Raises:
@@ -337,9 +410,9 @@ def open_run(conn: duckdb.DuckDBPyConnection, question_id: str, split: Split, gi
     ):
         raise RegistryError(f"{question_id} already had its one look at sealed data")
     row = conn.execute(
-        "INSERT INTO runs (question_id, split, started_at, git_sha) VALUES (?, ?, ?, ?) "
-        "RETURNING run_id",
-        [question_id, split, now, git_sha],
+        "INSERT INTO runs (question_id, split, started_at, git_sha, snapshot) "
+        "VALUES (?, ?, ?, ?, ?) RETURNING run_id",
+        [question_id, split, now, git_sha, snapshot],
     ).fetchone()
     assert row is not None
     return int(row[0])

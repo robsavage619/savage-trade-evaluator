@@ -78,6 +78,10 @@ brief_app = typer.Typer(no_args_is_help=True, help="War Room AI brief persistenc
 research_app = typer.Typer(
     no_args_is_help=True, help="RAG over the research corpus (vector retrieval + grounded answers)."
 )
+lab_app = typer.Typer(
+    no_args_is_help=True,
+    help="Research lab: the only commands daily lab agents may run (docs/lab/CHARTER.md).",
+)
 app.add_typer(ingest_app, name="ingest")
 app.add_typer(analyze_app, name="analyze")
 app.add_typer(backtest_app, name="backtest")
@@ -86,6 +90,7 @@ app.add_typer(v3_app, name="v3")
 app.add_typer(report_app, name="report")
 app.add_typer(brief_app, name="brief")
 app.add_typer(research_app, name="research")
+app.add_typer(lab_app, name="lab")
 
 V2_OUTCOMES: tuple[str, ...] = ("xwoba_delta", "kpct_delta", "war_delta", "dollar_surplus")
 
@@ -2001,3 +2006,104 @@ def analyze_dev_system(
     typer.echo(f"  {len(candidates)} total low-K pitchers in season {season}")
     typer.echo(sep)
     typer.echo("")
+
+
+def _registry() -> duckdb.DuckDBPyConnection:
+    from savage_trade_evaluator.modeling import registry
+
+    conn = duckdb.connect(str(registry.REGISTRY_PATH))
+    registry.initialize(conn)
+    return conn
+
+
+@lab_app.command(name="snapshot")
+def lab_snapshot() -> None:
+    """Rebuild lab.db from trades.db: open-zone outcomes, nothing sealed."""
+    from savage_trade_evaluator import lab
+
+    sid = lab.build_snapshot()
+    typer.echo(f"lab.db snapshot {sid} -> {lab.LAB_PATH}")
+
+
+@lab_app.command(name="brief")
+def lab_brief() -> None:
+    """Everything a lab agent needs to start: rules, budget, scoreboard, leads, lessons."""
+    from datetime import UTC, datetime
+
+    from savage_trade_evaluator import lab
+    from savage_trade_evaluator.modeling import registry
+
+    with _registry() as conn:
+        typer.echo(f"snapshot: {lab.snapshot_id()} (outcomes through {lab.OPEN_ZONE_LAST})")
+        typer.echo("read first: docs/lab/CHARTER.md, docs/EXPERIMENT_PROTOCOL.md")
+        year = datetime.now(UTC).year
+        typer.echo(f"scored-test budget left in {year}: {registry.budget_left(conn, year)}")
+        typer.echo("\nscoreboard:")
+        for row in registry.scoreboard(conn):
+            typer.echo(f"  {row}")
+        typer.echo("\npending proposals (methodologist):")
+        for p in registry.pending_proposals(conn):
+            typer.echo(f"  lead {p['lead_id']} by {p['author']}: {p['proposal']}")
+        typer.echo("\nopen leads, least-tested area first:")
+        for lead in registry.next_leads(conn, limit=15):
+            typer.echo(f"  [{lead['lead_id']}] {lead['area']} ({lead['source']}): {lead['idea']}")
+        typer.echo("\nlessons:")
+        for qid, verdict, cause, lesson in conn.execute(
+            "SELECT question_id, verdict, cause, lesson FROM questions "
+            "WHERE verdict IS NOT NULL ORDER BY concluded_at DESC LIMIT 5"
+        ).fetchall():
+            typer.echo(f"  {qid} {verdict}{f' ({cause})' if cause else ''}: {lesson}")
+
+
+@lab_app.command(name="query")
+def lab_query(sql: str = typer.Argument(..., help="One SELECT against lab.db.")) -> None:
+    """Read-only SQL against lab.db; at most 200 rows."""
+    from savage_trade_evaluator import lab
+
+    try:
+        typer.echo(lab.query(sql).to_string(max_colwidth=60))
+    except (ValueError, duckdb.Error) as exc:
+        typer.echo(f"query failed: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+
+@lab_app.command(name="lead")
+def lab_lead(
+    area: str = typer.Argument(..., help="talent_aging, club_context or contracts_prospects"),
+    idea: str = typer.Argument(..., help="Mechanism, decision it changes, size, data."),
+    source: str = typer.Option("exploration", help="exploration, lesson or rob"),
+) -> None:
+    """Add a lead to the backlog."""
+    from savage_trade_evaluator.modeling import registry
+
+    with _registry() as conn:
+        typer.echo(f"lead {registry.add_lead(conn, area, idea, source)}")
+
+
+@lab_app.command(name="propose")
+def lab_propose(
+    lead_id: int = typer.Argument(...),
+    body: str = typer.Argument(..., help="Hypothesis, direction, expected effect, test design."),
+    author: str = typer.Option(..., help="Which specialist."),
+) -> None:
+    """Ask for a scored test of a lead. The methodologist rules; Rob runs the test."""
+    from savage_trade_evaluator.modeling import registry
+
+    with _registry() as conn:
+        registry.propose(conn, lead_id, author, body)
+    typer.echo(f"proposal on lead {lead_id} filed")
+
+
+@lab_app.command(name="rule")
+def lab_rule(
+    lead_id: int = typer.Argument(...),
+    verdict: str = typer.Argument(..., help="approve, revise or reject"),
+    body: str = typer.Argument(..., help="Reason, and the revision if any."),
+    author: str = typer.Option("methodologist"),
+) -> None:
+    """The methodologist's ruling on a pending proposal."""
+    from savage_trade_evaluator.modeling import registry
+
+    with _registry() as conn:
+        registry.rule(conn, lead_id, author, verdict, body)
+    typer.echo(f"lead {lead_id}: {verdict}")
