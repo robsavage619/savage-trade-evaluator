@@ -20,8 +20,8 @@ Run:
 
 from __future__ import annotations
 
-import subprocess
 import sys
+from pathlib import Path
 from statistics import NormalDist
 
 import duckdb
@@ -92,9 +92,7 @@ def power() -> None:
 def score() -> None:
     df = load()
     mover = df["mover"].to_numpy()
-    sha = subprocess.run(
-        ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, check=True
-    ).stdout.strip()
+    sha = registry.committed_sha(Path(__file__))
     with duckdb.connect(str(registry.REGISTRY_PATH)) as reg:
         registry.initialize(reg)
         run_id = registry.open_run(reg, QUESTION_ID, "folds", sha)

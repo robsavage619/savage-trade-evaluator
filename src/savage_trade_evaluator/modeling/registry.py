@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 from datetime import UTC, datetime
 from statistics import NormalDist
 from typing import TYPE_CHECKING, Any, Literal
@@ -25,6 +26,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from savage_trade_evaluator.config import DATA_DIR
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import duckdb
 
 REGISTRY_PATH = DATA_DIR / "duckdb" / "registry.db"
@@ -275,6 +278,26 @@ def scoreboard(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
         "replication_rate",
     )
     return [dict(zip(cols, r, strict=True)) for r in rows]
+
+
+def committed_sha(script: Path) -> str:
+    """HEAD's short sha, refusing a script that is untracked or has uncommitted changes.
+
+    A run's logged sha has to identify the code that produced its score.
+
+    Raises:
+        RegistryError: If ``script`` is not committed exactly as it is on disk.
+    """
+    cwd = script.resolve().parent
+
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    if git("status", "--porcelain", "--ignored", "--", script.name):
+        raise RegistryError(f"commit {script} before scoring with it")
+    return git("rev-parse", "--short", "HEAD")
 
 
 def budget_left(conn: duckdb.DuckDBPyConnection, year: int) -> int:

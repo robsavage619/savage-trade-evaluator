@@ -660,11 +660,10 @@ CATALOG: tuple[StatSource, ...] = (
         ingested=True,
         notes=(
             "Per-player-season cap_hit + status (Veteran / Pre-Arb / etc.). "
-            "Source of empirical $/WAR curve. Held 2011-2025 history (17,352 rows) "
-            "until the v37->v38 migration (96de4d9) dropped the table to rekey it; "
-            "only 2026 was re-scraped (1,136 rows as of 2026-11-12). Re-scrape "
-            "2011-2025 to restore it; until then the empirical $/WAR curve falls "
-            "back to the hand-set LEAGUE_DOLLAR_PER_WAR table in v2/outcomes.py."
+            "Source of empirical $/WAR curve. The v37->v38 migration (96de4d9) "
+            "dropped 2011-2025; re-scraped 2026-11-29: 18,696 rows 2011-2026, "
+            "30 clubs every season, 97-99% mlb_id match. The empirical $/WAR runs "
+            "about 20% under the hand-set LEAGUE_DOLLAR_PER_WAR table."
         ),
     ),
     StatSource(

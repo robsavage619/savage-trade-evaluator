@@ -136,3 +136,25 @@ def test_scoreboard_grades_replication(conn: duckdb.DuckDBPyConnection) -> None:
     (row,) = registry.scoreboard(conn)
     assert row["fold_passes"] == 1 and row["sealed_looks"] == 1
     assert row["confirmed"] == 0 and row["replication_rate"] == 0.0
+
+
+def test_scores_only_come_from_committed_code(tmp_path: Path) -> None:
+    import subprocess
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q")
+    git("config", "user.email", "t@t")
+    git("config", "user.name", "t")
+    script = tmp_path / "r99.py"
+    script.write_text("x = 1\n")
+    with pytest.raises(registry.RegistryError, match="commit"):
+        registry.committed_sha(script)  # untracked
+    git("add", "r99.py")
+    git("commit", "-q", "-m", "r99")
+    sha = registry.committed_sha(script)
+    assert len(sha) >= 7
+    script.write_text("x = 2\n")
+    with pytest.raises(registry.RegistryError, match="commit"):
+        registry.committed_sha(script)  # edited after commit
