@@ -667,6 +667,40 @@ CATALOG: tuple[StatSource, ...] = (
         ),
     ),
     StatSource(
+        name="spotrac-draft-bonuses",
+        source="spotrac",
+        granularity="draft",
+        era_start=2012,
+        era_end=None,
+        fetcher="savage_trade_evaluator.ingest.spotrac_bonuses.ingest_range",
+        primary_columns=("draft_year", "pick_number", "signed_bonus", "slot_bonus"),
+        target_table="spotrac_draft_bonuses",
+        ingested=True,
+        notes=(
+            "Ingested 2026-11-29 (`ste ingest spotrac-bonuses --kind draft`): 12,797 picks "
+            "2012-2025 with signed and slot bonus. Adds 2,220 bonuses for 2012-2016, where the "
+            "Stats API returns none. Differs from draft_picks.signing_bonus on 117 picks in "
+            "2018 and 92 in 2019 (unresolved which is right). 2010-2011 pages have no table."
+        ),
+    ),
+    StatSource(
+        name="spotrac-intl-bonuses",
+        source="spotrac",
+        granularity="transaction",
+        era_start=2012,
+        era_end=None,
+        fetcher="savage_trade_evaluator.ingest.spotrac_bonuses.ingest_range",
+        primary_columns=("signing_year", "player_name", "team", "country", "bonus"),
+        target_table="spotrac_intl_bonuses",
+        ingested=True,
+        notes=(
+            "Ingested 2026-11-29 (`--kind intl`): 9,503 international amateur signings "
+            "2012-2025, bonus stated for about half. Spotrac player id; MLBAM id only through "
+            "spotrac_player_contracts, so recent signees rarely match. The 2011 URL serves "
+            "2012's list: do not ingest it."
+        ),
+    ),
+    StatSource(
         name="bref-contracts",
         source="bref-other",
         granularity="player-season",

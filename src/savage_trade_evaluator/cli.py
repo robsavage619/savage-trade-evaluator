@@ -46,6 +46,7 @@ from savage_trade_evaluator.ingest import (
     retrosheet_gamelogs,
     retrosheet_transactions,
     spotrac,
+    spotrac_bonuses,
     standings,
     statcast_extended,
     stats,
@@ -442,6 +443,18 @@ def ingest_mlb_fielding(
     configure_logging()
     n = fielding.ingest_range(start, end)
     typer.echo(f"ingested {n} fielding rows for {start}-{end}")
+
+
+@ingest_app.command("spotrac-bonuses")
+def ingest_spotrac_bonuses(
+    kind: str = typer.Option("draft", help="'draft' or 'intl'."),
+    start: int = typer.Option(2010, help="First year."),
+    end: int = typer.Option(CURRENT_SEASON - 1, help="Last year."),
+) -> None:
+    """Pull draft or international amateur signing bonuses from Spotrac."""
+    configure_logging()
+    n = spotrac_bonuses.ingest_range(kind, start, end)
+    typer.echo(f"ingested {n} spotrac {kind} bonus rows for {start}-{end}")
 
 
 @ingest_app.command("fangraphs-projections")
