@@ -137,7 +137,8 @@ confirmed or killed on a sealed season. Agents come last, after that works by ha
 ## Phase 5: the agent loop (2 to 3 days, only after Phases 1 and 2)
 
 - Three specialists: player talent and aging; club context and capture; contracts
-  and prospect cost.
+  and prospect cost. Every agent reads `docs/lab/CHARTER.md` first and runs on the
+  most capable model at high effort, reviewers included (Rob, 2026-11-29).
 - Agents write no Python. A new feature is a SQL SELECT stored in the registry; the
   methodologist sees the SQL, coverage and fold n, never the score.
 - Enforcement, not instruction: agents get a `lab.db` export with trade sides from
