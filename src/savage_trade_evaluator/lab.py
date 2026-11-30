@@ -50,7 +50,11 @@ SEASON_TABLES = {
     "team_rosters": "season",
     "front_office": "season",
     "coaches": "season",
+    "mlb_fielding_positions": "season",
+    "spotrac_draft_bonuses": "draft_year",
+    "spotrac_intl_bonuses": "signing_year",
 }
+# Not here: fangraphs_board starts in 2017, so the open zone would leave it empty.
 # Reference tables, clipped to what was knowable at the end of OPEN_ZONE_LAST: a
 # career still running then reads as running through it, a later debut is unknown,
 # and current status is dropped. {y} is OPEN_ZONE_LAST.
