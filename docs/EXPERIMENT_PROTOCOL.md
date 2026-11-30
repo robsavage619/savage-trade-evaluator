@@ -1,8 +1,38 @@
 # Experiment Protocol
 
-**Version:** 1.0  
-**Adopted:** 2026-05-20  
-**Supersedes:** informal ablation process (R-01 through R-56)
+**Version:** 2.0 (scoring contract below), 2026-11-29. Version 1.0 (2026-05-20)
+follows it; where the two disagree, 2.0 governs. Plan:
+`docs/decision-drafts/2026-11-lab-plan.md`.
+
+---
+
+## Scoring contract (v2.0)
+
+Fixed before any question is filed. Changing a number here is a recorded decision,
+never a per-question choice.
+
+| Item | Rule |
+|---|---|
+| Target | `captured_war` per trade side (`modeling/structural.py`). The player-season bench gets its own row when it exists. |
+| Model to beat | The structural model (S0 in r65/r66). The median null (MAE) is reported beside it. |
+| Metric | Paired per-side CRPS gain over S0 (`metrics.crps_empirical`), pooled across folds. |
+| Folds | Expanding window, test seasons 2014, 2015, 2016, 2017, training on trade seasons from 2010 up to the test season. Same as r65/r66. |
+| Known leak | Training sides' T..T+5 windows overlap the test seasons' calendar years. A T+5 target cannot be embargoed before 2018; results are read with that caveat. |
+| Test budget | 20 scored fold tests per calendar year, across all questions. A failed or crashed run still counts. |
+| Fold bar | Per-test alpha = 0.05 / 20 = 0.0025, so the one-sided interval on the pooled gain must clear zero at that level, and the spec must improve at least 3 of the 4 folds. |
+| 2018-2021 holdout | Already used (scored twice). Reported, never confirming. No question may spend it. |
+| Confirmation | Sealed cohorts only: trade sides from 2022 on (first readable after the 2027 season), mover-seasons from 2026 on for the bench. Opened by Rob once a year; one look per question. |
+| Who scores | The registry runner. A number that did not come from a logged run does not count. |
+| Repeats | A spec identical to one already filed is refused. A variant is a new question and spends budget. |
+
+The registry lives in `data/duckdb/registry.db` (`modeling/registry.py`), apart from
+`trades.db`, so the daily refresh's write lock cannot block it.
+
+---
+
+**Version 1.0 header (kept for history):** adopted 2026-05-20; superseded the
+informal ablation process (R-01 through R-56). Its fold design, holdout window
+(2021-2024) and 0.975 credibility bar are replaced by the contract above.
 
 This document is the **pre-registration template and methodology contract** for all
 feature-credibility experiments conducted in this project. No experiment result may be
