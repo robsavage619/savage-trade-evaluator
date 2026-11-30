@@ -999,12 +999,15 @@ CATALOG: tuple[StatSource, ...] = (
         granularity="player-season",
         era_start=1901,
         era_end=None,
-        fetcher="statsapi.mlb.com/api/v1/people/{id}/stats?stats=yearByYear&group=fielding",
-        primary_columns=("season", "position", "games", "innings"),
+        fetcher="savage_trade_evaluator.ingest.fielding.ingest_range",
+        primary_columns=("season", "position", "games", "outs"),
+        target_table="mlb_fielding_positions",
+        ingested=True,
         notes=(
-            "Games and innings at each position per season. Replaces career primary position "
-            "in the displacement feature. The hitting variant is an independent check on bWAR "
-            "games and plate appearances."
+            "Ingested 2026-11-29 (`ste ingest mlb-fielding`): 39,189 player-club-position rows "
+            "2010-2025 from the season-wide fielding endpoint, one request a season. Innings "
+            "stored as outs; every position sums to the league's total innings. Replaces career "
+            "primary position in the displacement feature (lead 4)."
         ),
     ),
     StatSource(

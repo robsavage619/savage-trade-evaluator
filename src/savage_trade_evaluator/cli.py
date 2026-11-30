@@ -35,6 +35,7 @@ from savage_trade_evaluator.ingest import (
     draft,
     fangraphs_leaders,
     fangraphs_projections,
+    fielding,
     fortification,
     front_office,
     milb_stats,
@@ -425,6 +426,17 @@ def ingest_mlb_free_agents(
     configure_logging()
     n = mlb_free_agents.ingest_range(start, end)
     typer.echo(f"ingested {n} free-agent rows for {start}-{end}")
+
+
+@ingest_app.command("mlb-fielding")
+def ingest_mlb_fielding(
+    start: int = typer.Option(2010, help="First season."),
+    end: int = typer.Option(CURRENT_SEASON, help="Last season."),
+) -> None:
+    """Pull games and innings by position per player, club and season."""
+    configure_logging()
+    n = fielding.ingest_range(start, end)
+    typer.echo(f"ingested {n} fielding rows for {start}-{end}")
 
 
 @ingest_app.command("fangraphs-projections")
