@@ -1,5 +1,6 @@
 {
   "holdout": "2018-2021",
+  "holdout_status": "used: reported, not confirming",
   "n_sides": 1100,
   "mae": 1.079,
   "mae_null": 1.127,

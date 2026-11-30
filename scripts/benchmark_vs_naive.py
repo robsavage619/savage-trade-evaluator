@@ -239,6 +239,9 @@ def _write_validation(
         json.dumps(
             {
                 "holdout": f"{HOLDOUT_START}-{HOLDOUT_END}",
+                # Scored once, then again after the log-loss classifier fix
+                # (docs/evaluation.md). Every run of this script is another look.
+                "holdout_status": "used: reported, not confirming",
                 "n_sides": n_sides,
                 "mae": round(st["mae"], 3),
                 "mae_null": round(min(best_null, median_mae), 3),

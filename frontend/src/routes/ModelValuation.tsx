@@ -73,7 +73,7 @@ export default function ModelValuation() {
       <Section
         eyebrow="Holdout scoreboard"
         title={`${v.holdout}, n = ${v.n_sides.toLocaleString()} trade sides`}
-        hint="Lower MAE and CRPS are better. CRPS grades the whole distribution, so it punishes intervals that are too wide or too narrow."
+        hint="Lower MAE and CRPS are better. CRPS grades the whole distribution, so it punishes intervals that are too wide or too narrow. This holdout has been scored twice (once more after a classifier fix), so treat it as a reported number, not a confirming one; confirmation waits on trade cohorts from 2022 on, whose five-year windows close after 2027."
       >
         <div className="card p-5">
           <div className="flex flex-wrap items-end gap-10">
