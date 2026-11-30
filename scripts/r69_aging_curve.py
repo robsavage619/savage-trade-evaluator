@@ -13,6 +13,12 @@ against S0, both fit on 1990-2009. 2022 on is left out: those seasons overlap th
 sealed trade windows. 2020 is not a target. Players are the cluster for the standard
 error of the paired difference.
 
+What it does NOT show: that the gain is about aging. A follow-up on the 2000-2009
+folds only, after the grade: curvature in last season's WAR with no age term scores
+0.6649, better than S2's 0.6703 (S0 0.6792), and both together 0.6570. The gain is
+mostly the projection's shape in talent. A next version should be chosen among those
+specs on folds, and graded on data that is not already used.
+
 The production constants in modeling/marcel.py are NOT changed here: q001 is waiting
 for its sealed look and runs on them.
 
