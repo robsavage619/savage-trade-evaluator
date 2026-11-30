@@ -41,6 +41,13 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 SOURCE = "spotrac"
 RATE_LIMIT_SECONDS = 1.5  # polite — Spotrac is a small business
+MAX_429_RETRIES = 4
+
+
+class SpotracIncompleteError(RuntimeError):
+    """Raised after a season's loop when one or more clubs failed to fetch."""
+
+
 MAX_CONSECUTIVE_403 = 5  # then the per-player pass stops instead of hammering a blocked site
 
 BROWSER_HEADERS = {
@@ -219,6 +226,15 @@ def fetch_team_payroll(
     else:
         url = PAYROLL_URL_HISTORICAL.format(slug=slug, year=season)
     r = client.get(url, timeout=30.0, follow_redirects=True)
+    for attempt in range(MAX_429_RETRIES):
+        if r.status_code != 429:
+            break
+        # CloudFront's burst rule tripped after ~45 requests at 1.5s spacing and
+        # sends no Retry-After; it had lifted within minutes when probed.
+        wait = 60.0 * 2**attempt
+        logger.warning("spotrac %s %d: 429, waiting %.0fs", team_bref, season, wait)
+        time.sleep(wait)
+        r = client.get(url, timeout=30.0, follow_redirects=True)
     r.raise_for_status()
     html = r.text
 
@@ -379,9 +395,14 @@ def _upsert_team_payroll(
 
 
 def ingest_year(year: int, team_filter: tuple[str, ...] | None = None) -> int:
-    """Ingest payroll data for every (or a subset of) team for one season."""
+    """Ingest payroll data for every (or a subset of) team for one season.
+
+    Raises:
+        SpotracIncompleteError: If any club failed. Clubs that succeeded are kept.
+    """
     teams_iter = team_filter or tuple(TEAM_SLUG_BY_BREF.keys())
     total_rows = 0
+    failed: list[str] = []
     with httpx.Client(headers=BROWSER_HEADERS) as client, db.connect() as conn:
         schemas.initialize(conn)
         for i, team_bref in enumerate(teams_iter):
@@ -393,6 +414,7 @@ def ingest_year(year: int, team_filter: tuple[str, ...] | None = None) -> int:
                 rows, totals = fetch_team_payroll(client, team_bref, year)
             except httpx.HTTPError as exc:
                 logger.warning("spotrac %s %d failed: %s", team_bref, year, exc)
+                failed.append(team_bref)
                 continue
             _resolve_mlb_ids(conn, rows)
             _upsert(conn, rows)
@@ -408,6 +430,11 @@ def ingest_year(year: int, team_filter: tuple[str, ...] | None = None) -> int:
                 f"{totals['dead']:,}",
                 f"{totals['injured']:,}",
             )
+    if failed:
+        raise SpotracIncompleteError(
+            f"spotrac {year}: {len(failed)} club(s) failed, rerun with --year {year}: "
+            f"{', '.join(failed)}"
+        )
     return total_rows
 
 
