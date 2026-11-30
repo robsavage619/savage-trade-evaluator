@@ -158,8 +158,9 @@ confirmed or killed on a sealed season. Agents come last, after that works by ha
   File reads are confined to a bare work dir (copies of the charter and protocol)
   plus the vault. An adversarial probe with the same flags failed to read the
   frontend JSON, run Python, cat repo files, chain a command, rule, or file a lead
-  outside its area. Open: `lab.db` still carries trade_player_unified 2014-2025 and
-  2026-dated static columns (see the bullet above, which this does not yet meet).
+  outside its area. `lab.db` now stops every season table at 2013 and clips player
+  reference data to what 2013 knew (Rob, 2026-11-29), which meets and goes past the
+  bullet above.
 - Cadence: proposals and reviews can run weekly; scored tests draw on a fixed budget
   per season. New outcome data arrives once a year.
 - Learning and exploring are registry rules, not prompts (added 2026-11-29): a

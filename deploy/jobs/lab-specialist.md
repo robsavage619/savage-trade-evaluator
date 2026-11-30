@@ -4,7 +4,7 @@ The charter and protocol are at the end of this message. Follow the charter: you
 
 Your commands, and the only ones you can run:
 - `__AGENT__ brief`: the open leads, lessons, pending proposals and budget. Start here, and pick up other specialists' leads where they touch __AREA__.
-- `__AGENT__ query "<one SELECT>"`: read-only SQL against lab.db. `SHOW TABLES` lists the tables and `DESCRIBE <table>` their columns. Outcomes (bWAR, standings, FanGraphs, minor-league stats) stop at 2013; transactions, contracts, rosters, trades, draft and prospect lists run to 2025. That is your whole world, on purpose.
+- `__AGENT__ query "<one SELECT>"`: read-only SQL against lab.db. `SHOW TABLES` lists the tables and `DESCRIBE <table>` their columns. Every table stops at 2013: outcomes (bWAR, standings, FanGraphs, minor-league stats) and the rest (transactions, contracts, rosters, trades, draft and prospect lists) alike, and player reference data shows only what was known at the end of 2013. That is your whole world, on purpose: later seasons are the lab's test and confirmation data.
 - `__AGENT__ lead __AREA__ "<idea>"`: record a lead. Up to three today.
 - `__AGENT__ propose <lead_id> "<text>" __AREA__-specialist`: ask for a scored test. At most one today.
 

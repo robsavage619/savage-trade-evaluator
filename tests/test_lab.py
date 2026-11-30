@@ -18,10 +18,22 @@ if TYPE_CHECKING:
 def snapshot(tmp_path: Path) -> Path:
     src = tmp_path / "trades.db"
     with duckdb.connect(str(src)) as c:
-        for table, col in {**lab.OUTCOME_TABLES, **lab.EXPOSURE_TABLES}.items():
+        for table, col in lab.SEASON_TABLES.items():
             c.execute(f"CREATE TABLE {table} AS SELECT * FROM range(2010, 2028) t({col})")
-        for table in lab.STATIC_TABLES:
-            c.execute(f"CREATE TABLE {table} AS SELECT 1 AS id")
+        c.execute("CREATE TABLE teams AS SELECT 1 AS id")
+        # One player still active in 2026 who debuted in 2011, one who debuted in 2019.
+        c.execute(
+            "CREATE TABLE chadwick_register AS SELECT * FROM (VALUES "
+            "(1, 2008, 2026, 2011, 2026, NULL), (2, 2016, 2026, 2019, 2026, NULL)) "
+            "t(mlb_player_id, pro_played_first, pro_played_last, mlb_played_first, "
+            "mlb_played_last, death_year)"
+        )
+        c.execute(
+            "CREATE TABLE mlb_people AS SELECT * FROM (VALUES "
+            "(1, DATE '2011-05-01', DATE '2026-09-28', true), "
+            "(2, DATE '2019-06-01', DATE '2026-09-28', true)) "
+            "t(mlb_player_id, mlb_debut_date, last_played_date, active)"
+        )
         c.execute("CREATE TABLE statcast_batting_expected AS SELECT 2015 AS season")
     dst = tmp_path / "lab.db"
     lab.build_snapshot(src, dst)
@@ -33,9 +45,20 @@ def test_outcomes_stop_at_the_open_zone(snapshot: Path) -> None:
     assert int(got["m"].iloc[0]) == lab.OPEN_ZONE_LAST
 
 
-def test_exposures_stop_before_the_sealed_seasons(snapshot: Path) -> None:
-    got = lab.query("SELECT max(season) AS m FROM transactions", snapshot)
-    assert int(got["m"].iloc[0]) == 2025
+def test_exposures_stop_at_the_open_zone_too(snapshot: Path) -> None:
+    for table, col in (("transactions", "season"), ("trade_player_unified", "trade_season")):
+        got = lab.query(f"SELECT max({col}) AS m FROM {table}", snapshot)
+        assert int(got["m"].iloc[0]) == lab.OPEN_ZONE_LAST
+
+
+def test_reference_tables_know_only_what_2013_knew(snapshot: Path) -> None:
+    cr = lab.query("SELECT * FROM chadwick_register ORDER BY mlb_player_id", snapshot)
+    assert cr["mlb_played_last"].tolist() == [2013, 2013]
+    assert cr["mlb_played_first"].iloc[0] == 2011 and cr["mlb_played_first"].isna().iloc[1]
+    people = lab.query("SELECT * FROM mlb_people ORDER BY mlb_player_id", snapshot)
+    assert "active" not in people.columns
+    assert str(people["last_played_date"].iloc[0])[:10] == "2013-12-31"
+    assert people["mlb_debut_date"].isna().iloc[1]
 
 
 def test_tables_off_the_allowlist_are_absent(snapshot: Path) -> None:

@@ -1,9 +1,12 @@
 """The research lab's own database: what daily agents may see, and nothing else.
 
 ``build_snapshot`` copies an allowlist of tables from ``trades.db`` into ``lab.db``.
-Outcome tables stop at ``OPEN_ZONE_LAST`` (the charter's open zone), exposure tables
-stop before the sealed seasons, and every other table is simply absent. The seal is
-enforced by what is in the file, not by what an agent is told.
+Every season-keyed table stops at ``OPEN_ZONE_LAST`` (the charter's open zone; Rob,
+2026-11-29), outcomes and exposures alike, because later exposures act as outcome
+proxies: whether a traded player stayed and got paid stands in for captured WAR.
+Reference tables are clipped to what was knowable at the end of that season, and
+every other table is simply absent. The seal is enforced by what is in the file, not
+by what an agent is told.
 
 Agents read ``lab.db`` through ``query`` (SELECT only, capped rows) and write only
 to the registry, through ``ste lab`` commands. Scored runs stay with Rob.
@@ -29,16 +32,14 @@ LAB_PATH = DATA_DIR / "duckdb" / "lab.db"
 OPEN_ZONE_LAST = 2013
 QUERY_ROW_CAP = 200
 
-# (source, season column). bwar_player_seasons is a view in trades.db; it lands here
-# as a table.
-OUTCOME_TABLES = {
+# (source, season column), all cut at OPEN_ZONE_LAST. bwar_player_seasons is a view
+# in trades.db; it lands here as a table.
+SEASON_TABLES = {
     "bwar_player_seasons": "year_id",
     "standings": "season",
     "fangraphs_batting_leaders": "season",
     "fangraphs_pitching_leaders": "season",
     "milb_player_seasons": "season",
-}
-EXPOSURE_TABLES = {
     "transactions": "season",
     "trade_player_unified": "trade_season",
     "spotrac_player_contracts": "season",
@@ -50,7 +51,27 @@ EXPOSURE_TABLES = {
     "front_office": "season",
     "coaches": "season",
 }
-STATIC_TABLES = ("teams", "chadwick_register", "mlb_people")
+# Reference tables, clipped to what was knowable at the end of OPEN_ZONE_LAST: a
+# career still running then reads as running through it, a later debut is unknown,
+# and current status is dropped. {y} is OPEN_ZONE_LAST.
+STATIC_TABLES = {
+    "teams": "SELECT * FROM src.teams",
+    "chadwick_register": (
+        "SELECT * REPLACE ("
+        "least(pro_played_last, {y}) AS pro_played_last, "
+        "least(mlb_played_last, {y}) AS mlb_played_last, "
+        "CASE WHEN mlb_played_first <= {y} THEN mlb_played_first END AS mlb_played_first, "
+        "CASE WHEN death_year <= {y} THEN death_year END AS death_year"
+        ") FROM src.chadwick_register"
+    ),
+    "mlb_people": (
+        "SELECT * EXCLUDE (active) REPLACE ("
+        "CASE WHEN mlb_debut_date <= DATE '{y}-12-31' THEN mlb_debut_date END "
+        "AS mlb_debut_date, "
+        "least(last_played_date, DATE '{y}-12-31') AS last_played_date"
+        ") FROM src.mlb_people"
+    ),
+}
 
 
 def build_snapshot(src: Path = DUCKDB_PATH, dst: Path = LAB_PATH) -> str:
@@ -63,18 +84,13 @@ def build_snapshot(src: Path = DUCKDB_PATH, dst: Path = LAB_PATH) -> str:
     tmp.unlink(missing_ok=True)
     with duckdb.connect(str(tmp)) as conn:
         conn.execute(f"ATTACH '{src}' AS src (READ_ONLY)")
-        for table, col in OUTCOME_TABLES.items():
+        for table, col in SEASON_TABLES.items():
             conn.execute(
                 f"CREATE TABLE {table} AS SELECT * FROM src.{table} WHERE {col} <= ?",
                 [OPEN_ZONE_LAST],
             )
-        for table, col in EXPOSURE_TABLES.items():
-            conn.execute(
-                f"CREATE TABLE {table} AS SELECT * FROM src.{table} WHERE {col} < ?",
-                [SEALED_FROM],
-            )
-        for table in STATIC_TABLES:
-            conn.execute(f"CREATE TABLE {table} AS SELECT * FROM src.{table}")
+        for table, select in STATIC_TABLES.items():
+            conn.execute(f"CREATE TABLE {table} AS {select.format(y=OPEN_ZONE_LAST)}")
         conn.execute(
             "CREATE TABLE snapshot_meta AS SELECT ? AS snapshot_id, ? AS open_zone_last, "
             "? AS sealed_from, now() AS built_at",
