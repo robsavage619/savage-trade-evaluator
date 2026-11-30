@@ -183,9 +183,22 @@ def test_a_note_leads_the_lead_text_and_keeps_it_open(
     conn: duckdb.DuckDBPyConnection,
 ) -> None:
     lead = registry.add_lead(conn, "club_context", "the idea", "rob")
-    registry.annotate_lead(conn, lead, "CLOSED: too weak to test")
+    registry.annotate_lead(conn, lead, "checked once: thin data")
     (row,) = registry.next_leads(conn)
     assert row["lead_id"] == lead
-    assert row["idea"] == "CLOSED: too weak to test | the idea"
+    assert row["idea"] == "checked once: thin data | the idea"
     with pytest.raises(registry.RegistryError, match="does not exist"):
         registry.annotate_lead(conn, 999, "note")
+
+
+def test_closed_leads_are_listed_apart_and_cannot_be_proposed(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    live = registry.add_lead(conn, "club_context", "a live idea", "rob")
+    dead = registry.add_lead(conn, "club_context", "another idea", "rob")
+    registry.annotate_lead(conn, dead, "CLOSED: too weak to test")
+
+    assert [row["lead_id"] for row in registry.next_leads(conn, limit=100)] == [live]
+    assert [lead_id for lead_id, _ in registry.closed_leads(conn)] == [dead]
+    with pytest.raises(registry.RegistryError, match="not open"):
+        registry.propose(conn, dead, "specialist", "test it")

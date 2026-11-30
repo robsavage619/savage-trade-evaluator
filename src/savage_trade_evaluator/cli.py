@@ -2070,8 +2070,11 @@ def lab_brief() -> None:
         for p in registry.pending_proposals(conn):
             typer.echo(f"  lead {p['lead_id']} by {p['author']}: {p['proposal']}")
         typer.echo("\nopen leads, least-tested area first:")
-        for lead in registry.next_leads(conn, limit=15):
+        for lead in registry.next_leads(conn, limit=1000):
             typer.echo(f"  [{lead['lead_id']}] {lead['area']} ({lead['source']}): {lead['idea']}")
+        typer.echo("\nclosed leads (dead ends: do not repeat or refile):")
+        for lead_id, idea in registry.closed_leads(conn):
+            typer.echo(f"  [{lead_id}] {idea[:200]}")
         typer.echo("\nlessons:")
         for qid, verdict, cause, lesson in conn.execute(
             "SELECT question_id, verdict, cause, lesson FROM questions "

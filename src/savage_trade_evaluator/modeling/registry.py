@@ -261,8 +261,21 @@ def conclude(
     return add_lead(conn, row[0], next_lead, "lesson") if next_lead else None
 
 
+# A lead whose text starts with this is a recorded dead end: listed so nobody repeats
+# it, but not offered as work and not open to a proposal.
+CLOSED_PREFIX = "CLOSED"
+
+
+def closed_leads(conn: duckdb.DuckDBPyConnection) -> list[tuple[int, str]]:
+    """(lead id, idea text) of every recorded dead end, oldest first."""
+    return conn.execute(
+        "SELECT lead_id, idea FROM leads WHERE starts_with(idea, ?) ORDER BY lead_id",
+        [CLOSED_PREFIX],
+    ).fetchall()
+
+
 def next_leads(conn: duckdb.DuckDBPyConnection, limit: int = 5) -> list[dict[str, Any]]:
-    """Open leads, least-tested area first, then oldest first."""
+    """Open leads that are not dead ends, least-tested area first, then oldest first."""
     rows = conn.execute(
         """
         WITH tested AS (
@@ -273,11 +286,11 @@ def next_leads(conn: duckdb.DuckDBPyConnection, limit: int = 5) -> list[dict[str
         )
         SELECT l.lead_id, l.area, l.idea, l.source, coalesce(t.fold_tests, 0) AS area_tests
         FROM leads l LEFT JOIN tested t USING (area)
-        WHERE l.status = 'open'
+        WHERE l.status = 'open' AND NOT starts_with(l.idea, ?)
         ORDER BY area_tests, l.created_at
         LIMIT ?
         """,
-        [limit],
+        [CLOSED_PREFIX, limit],
     ).fetchall()
     cols = ("lead_id", "area", "idea", "source", "area_tests")
     return [dict(zip(cols, r, strict=True)) for r in rows]
@@ -376,8 +389,8 @@ def propose(conn: duckdb.DuckDBPyConnection, lead_id: int, author: str, body: st
     Raises:
         RegistryError: If the lead is not open.
     """
-    row = conn.execute("SELECT status FROM leads WHERE lead_id = ?", [lead_id]).fetchone()
-    if row is None or row[0] != "open":
+    row = conn.execute("SELECT status, idea FROM leads WHERE lead_id = ?", [lead_id]).fetchone()
+    if row is None or row[0] != "open" or row[1].startswith(CLOSED_PREFIX):
         raise RegistryError(f"lead {lead_id} is not open")
     conn.execute(
         "INSERT INTO reviews (lead_id, created_at, author, kind, body) "
