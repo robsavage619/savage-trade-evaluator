@@ -2132,3 +2132,16 @@ def lab_rule(
     with _registry() as conn:
         registry.rule(conn, lead_id, author, verdict, body)
     typer.echo(f"lead {lead_id}: {verdict}")
+
+
+@lab_app.command(name="note")
+def lab_note(
+    lead_id: int = typer.Argument(...),
+    note: str = typer.Argument(..., help="Shown first in the lead from now on."),
+) -> None:
+    """Prefix a note to a lead (for the owner; lab agents cannot run this)."""
+    from savage_trade_evaluator.modeling import registry
+
+    with _registry() as conn:
+        registry.annotate_lead(conn, lead_id, note)
+    typer.echo(f"lead {lead_id} annotated")

@@ -158,3 +158,34 @@ def test_scores_only_come_from_committed_code(tmp_path: Path) -> None:
     script.write_text("x = 2\n")
     with pytest.raises(registry.RegistryError, match="commit"):
         registry.committed_sha(script)  # edited after commit
+
+
+def test_a_deployed_copy_scores_only_the_deployed_bytes(tmp_path: Path) -> None:
+    import hashlib
+
+    script = tmp_path / "scripts" / "r99.py"
+    script.parent.mkdir()
+    script.write_bytes(b"x = 1\n")
+    blob = hashlib.sha1(b"blob 6\0x = 1\n").hexdigest()
+    (tmp_path / registry.DEPLOY_MANIFEST).write_text(f"abc1234\n{blob} scripts/r99.py\n")
+
+    assert registry.committed_sha(script) == "abc1234"
+    script.write_bytes(b"x = 2\n")  # edited on the deployed machine
+    with pytest.raises(registry.RegistryError, match="redeploy"):
+        registry.committed_sha(script)
+    extra = script.with_name("r100.py")  # never deployed
+    extra.write_bytes(b"x = 1\n")
+    with pytest.raises(registry.RegistryError, match="redeploy"):
+        registry.committed_sha(extra)
+
+
+def test_a_note_leads_the_lead_text_and_keeps_it_open(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    lead = registry.add_lead(conn, "club_context", "the idea", "rob")
+    registry.annotate_lead(conn, lead, "CLOSED: too weak to test")
+    (row,) = registry.next_leads(conn)
+    assert row["lead_id"] == lead
+    assert row["idea"] == "CLOSED: too weak to test | the idea"
+    with pytest.raises(registry.RegistryError, match="does not exist"):
+        registry.annotate_lead(conn, 999, "note")

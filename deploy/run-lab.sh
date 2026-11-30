@@ -22,6 +22,17 @@ export MPLCONFIGDIR="$TMPDIR"
 mkdir -p "$TMPDIR"
 log="$REPO/data/lab/lab.log"
 say() { echo "$*" >> "$log"; }
+# A failed cycle posts a notice to the same ntfy topic savage-health-center uses, and
+# says so in the log if it cannot. It never carries research content.
+notify() {
+  [ "$1" -eq 0 ] && return
+  local topic="$HOME/.config/shc/ntfy-topic"
+  [ -f "$topic" ] || { say "alert: not sent (no $topic)"; return; }
+  curl -s -m 10 -o /dev/null -H "Title: STE lab" \
+    -d "daily lab cycle failed (exit $1), see data/lab/lab.log" \
+    "https://ntfy.sh/$(tr -d '[:space:]' < "$topic")" || say "alert: send failed"
+}
+trap 'notify $?' EXIT
 say "=== $(date '+%F %T') lab"
 
 command -v claude >/dev/null || { say "claude not found on PATH"; say "=== exit 127"; exit 127; }
@@ -96,10 +107,21 @@ say "--- specialist exit $rc"
 if $=AGENT pending >> "$log" 2>&1; then
   say "--- methodologist"
   run_agent opus lab-methodologist.md "brief" "query:*" "rule:*"
-  say "--- methodologist exit $?"
+  mrc=$?
+  say "--- methodologist exit $mrc"
+  [ "$rc" -eq 0 ] && rc=$mrc
 fi
 
 say "--- registry after the cycle (checked here, not taken from the agents)"
 $=AGENT brief >> "$log" 2>&1
+# The registry is the only record of questions, leads and tests spent, and is not in
+# git. Keep 30 dated copies. Same disk: this guards against a bad write, not a dead drive.
+backups="$REPO/data/lab/registry-backups"
+mkdir -p "$backups"
+if cp data/duckdb/registry.db "$backups/registry-$(date +%Y%m%d-%H%M%S).db"; then
+  ls -1t "$backups"/registry-*.db | tail -n +31 | while read -r old; do rm -f "$old"; done
+else
+  say "registry backup failed"; [ "$rc" -eq 0 ] && rc=4
+fi
 say "=== exit $rc"
 exit $rc

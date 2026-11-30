@@ -126,6 +126,25 @@ def add_lead(conn: duckdb.DuckDBPyConnection, area: str, idea: str, source: str)
     return int(row[0])
 
 
+def annotate_lead(conn: duckdb.DuckDBPyConnection, lead_id: int, note: str) -> None:
+    """Prefix a note to a lead's text, so every later brief shows it.
+
+    The lead stays open on purpose: a dropped lead leaves the brief, and an agent
+    that cannot see a dead end is likely to file it again.
+
+    Raises:
+        RegistryError: Unknown lead or empty note.
+    """
+    if not note.strip():
+        raise RegistryError("a note cannot be empty")
+    row = conn.execute(
+        "UPDATE leads SET idea = ? || ' | ' || idea WHERE lead_id = ? RETURNING lead_id",
+        [note.strip(), lead_id],
+    ).fetchone()
+    if row is None:
+        raise RegistryError(f"lead {lead_id} does not exist")
+
+
 def unconcluded(conn: duckdb.DuckDBPyConnection) -> list[str]:
     """Questions with a finished run newer than their last verdict."""
     rows = conn.execute(
@@ -295,24 +314,47 @@ def scoreboard(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
     return [dict(zip(cols, r, strict=True)) for r in rows]
 
 
-def committed_sha(script: Path) -> str:
-    """HEAD's short sha, refusing a script that is untracked or has uncommitted changes.
+# Written by deploy/imac.sh: line 1 is the deployed commit, then "<git blob> <path>".
+DEPLOY_MANIFEST = ".deployed-manifest"
 
-    A run's logged sha has to identify the code that produced its score.
+
+def committed_sha(script: Path) -> str:
+    """The commit that identifies ``script``, refusing code no commit holds.
+
+    A run's logged sha has to identify the code that produced its score. In a git
+    checkout the script must be committed and unedited. A deployed copy has no git
+    folder, so there it must match, byte for byte, the blob listed in the manifest
+    the deploy wrote.
 
     Raises:
-        RegistryError: If ``script`` is not committed exactly as it is on disk.
+        RegistryError: If the script is untracked, edited, or not in the manifest.
     """
-    cwd = script.resolve().parent
+    script = script.resolve()
+    for root in script.parents:
+        if (root / DEPLOY_MANIFEST).is_file() and not (root / ".git").exists():
+            return _deployed_sha(root, script)
 
     def git(*args: str) -> str:
         return subprocess.run(
-            ["git", *args], cwd=cwd, capture_output=True, text=True, check=True
+            ["git", *args], cwd=script.parent, capture_output=True, text=True, check=True
         ).stdout.strip()
 
     if git("status", "--porcelain", "--ignored", "--", script.name):
         raise RegistryError(f"commit {script} before scoring with it")
     return git("rev-parse", "--short", "HEAD")
+
+
+def _deployed_sha(root: Path, script: Path) -> str:
+    head, *entries = (root / DEPLOY_MANIFEST).read_text().splitlines()
+    blobs = {path: blob for blob, path in (line.split(" ", 1) for line in entries)}
+    content = script.read_bytes()
+    # git's blob id: sha1 over "blob <size>\0<content>".
+    actual = hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
+    if blobs.get(script.relative_to(root).as_posix()) != actual:
+        raise RegistryError(
+            f"{script} differs from the deployed commit {head}; commit it and redeploy"
+        )
+    return head
 
 
 def budget_left(conn: duckdb.DuckDBPyConnection, year: int) -> int:

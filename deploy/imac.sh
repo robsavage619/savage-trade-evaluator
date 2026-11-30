@@ -10,6 +10,8 @@ cd "$(dirname "$0")/.."
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 git archive HEAD | tar -x -C "$STAGE"
+# The iMac copy has no git folder; the registry checks scored scripts against this.
+{ git rev-parse --short HEAD; git ls-tree -r HEAD | awk '{blob=$3; sub(/^[^\t]*\t/, ""); print blob " " $0}'; } > "$STAGE/.deployed-manifest"
 ssh "$HOST" "mkdir -p '$DIR'"
 rsync -a --delete \
   --exclude '/data/' --exclude '.env*' --exclude '.venv/' \
