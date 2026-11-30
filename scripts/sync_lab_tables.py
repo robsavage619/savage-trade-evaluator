@@ -49,6 +49,15 @@ def _count(conn: duckdb.DuckDBPyConnection, table: str) -> int | None:
     return int(row[0]) if row else 0
 
 
+def _has_primary_key(conn: duckdb.DuckDBPyConnection, table: str) -> bool:
+    row = conn.execute(
+        "SELECT count(*) FROM duckdb_constraints() "
+        "WHERE table_name = ? AND constraint_type = 'PRIMARY KEY'",
+        [table],
+    ).fetchone()
+    return bool(row and row[0])
+
+
 def lab_counts(lab_db: Path) -> dict[str, int]:
     """Row count of every table in a lab.db except its metadata."""
     with duckdb.connect(str(lab_db), read_only=True) as conn:
@@ -94,6 +103,11 @@ def import_(src: Path, db: Path = DUCKDB_PATH) -> None:
     with duckdb.connect(str(db)) as conn:
         conn.execute("BEGIN")
         before = {t: _count(conn, t) for t in files}
+        # A table left without its primary key (the first sync did that) is dropped so
+        # the DDL below can recreate it; its rows are reloaded in this transaction.
+        for table in WHOLE:
+            if before[table] is not None and not _has_primary_key(conn, table):
+                conn.execute(f"DROP TABLE {table}")
         # Their own DDL, so primary keys survive and later ingests can upsert.
         conn.execute(fielding.DDL)
         conn.execute(spotrac_bonuses.DDL)
