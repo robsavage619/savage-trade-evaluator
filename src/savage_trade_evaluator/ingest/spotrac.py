@@ -40,7 +40,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 SOURCE = "spotrac"
-RATE_LIMIT_SECONDS = 1.5  # polite — Spotrac is a small business
+# Spotrac sits behind CloudFront. At 1.5s spacing (~190 requests per 5 minutes) it
+# returned 429 after 45-75 requests, twice, and once stayed blocked past 7 minutes.
+RATE_LIMIT_SECONDS = 4.0
 MAX_429_RETRIES = 4
 
 
@@ -415,6 +417,13 @@ def ingest_year(year: int, team_filter: tuple[str, ...] | None = None) -> int:
             except httpx.HTTPError as exc:
                 logger.warning("spotrac %s %d failed: %s", team_bref, year, exc)
                 failed.append(team_bref)
+                if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
+                    # Still blocked after every backoff: each further club would only
+                    # wait out the same ladder, so stop and let the run resume later.
+                    raise SpotracIncompleteError(
+                        f"spotrac {year}: rate limit outlasted {MAX_429_RETRIES} backoffs "
+                        f"at {team_bref}; rerun later with --start {year}"
+                    ) from exc
                 continue
             _resolve_mlb_ids(conn, rows)
             _upsert(conn, rows)

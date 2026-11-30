@@ -40,13 +40,32 @@ def test_gives_up_after_max_retries(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(seen) == spotrac.MAX_429_RETRIES + 1
 
 
+def test_persistent_429_stops_the_run_instead_of_moving_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(spotrac.time, "sleep", lambda _s: None)
+    tried: list[str] = []
+
+    def blocked(_client: httpx.Client, team: str, _season: int) -> tuple[list, dict]:
+        tried.append(team)
+        request = httpx.Request("GET", "https://example.test")
+        raise httpx.HTTPStatusError(
+            "429", request=request, response=httpx.Response(429, request=request)
+        )
+
+    monkeypatch.setattr(spotrac, "fetch_team_payroll", blocked)
+    with pytest.raises(spotrac.SpotracIncompleteError, match="rate limit"):
+        spotrac.ingest_year(2015, team_filter=("LAD", "MIA"))
+    assert tried == ["LAD"]
+
+
 def test_incomplete_year_is_not_reported_as_success(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(spotrac.time, "sleep", lambda _s: None)
 
     def boom(_client: httpx.Client, team: str, _season: int) -> tuple[list, dict]:
         request = httpx.Request("GET", "https://example.test")
         raise httpx.HTTPStatusError(
-            "429", request=request, response=httpx.Response(429, request=request)
+            "500", request=request, response=httpx.Response(500, request=request)
         )
 
     monkeypatch.setattr(spotrac, "fetch_team_payroll", boom)
