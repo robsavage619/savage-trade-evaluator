@@ -37,6 +37,14 @@ cat <<EOF
 Code is on $HOST:$DIR and the site is built. Remaining steps are yours (sudo):
   ssh -t $HOST
   cd $DIR
-  for j in refresh web lab; do sed -e "s#__USER__#\$USER#g" -e "s#__APP_DIR__#\$PWD#g" deploy/com.savage.ste-\$j.plist | sudo tee /Library/LaunchDaemons/com.savage.ste-\$j.plist >/dev/null; sudo chown root:wheel /Library/LaunchDaemons/com.savage.ste-\$j.plist; sudo launchctl bootstrap system /Library/LaunchDaemons/com.savage.ste-\$j.plist; done
-  tailscale serve --bg --https=8444 8097
+  for j in refresh web lab; do
+    sed -e "s#__USER__#\$USER#g" -e "s#__APP_DIR__#\$PWD#g" deploy/com.savage.ste-\$j.plist | sudo tee /Library/LaunchDaemons/com.savage.ste-\$j.plist >/dev/null
+    sudo chown root:wheel /Library/LaunchDaemons/com.savage.ste-\$j.plist
+    sudo launchctl bootout system/com.savage.ste-\$j 2>/dev/null
+    while sudo launchctl print system/com.savage.ste-\$j >/dev/null 2>&1; do sleep 0.5; done
+    sudo launchctl bootstrap system /Library/LaunchDaemons/com.savage.ste-\$j.plist
+  done
+  sudo /usr/local/bin/tailscale serve --bg --https=8444 8097
+The bootout and wait before each bootstrap matter on a redeploy: bootstrapping a job
+that is still loaded fails with error 5 and leaves the old plist running.
 EOF

@@ -98,3 +98,33 @@ def test_proposals_wait_for_one_ruling(tmp_path: Path) -> None:
         assert registry.pending_proposals(c) == []
         with pytest.raises(registry.RegistryError, match="no pending"):
             registry.rule(c, lead, "methodologist", "approve", "second ruling")
+
+
+def test_reading_is_baseball_only_and_never_the_lab_results(tmp_path: Path) -> None:
+    wiki = tmp_path / "wiki"
+    wiki.mkdir()
+    notes = {
+        lab.READING_PACK: "[[sawchik-2015-big-data-baseball]] [[trade-eval--decisions]] "
+        "[[question-router]] [[retrieval-pack-health-training]]",
+        "sawchik-2015-big-data-baseball": "book",
+        "sawchik-2015-ch3-shift": "chapter",
+        "lewis-2003-moneyball": "charter book",
+        "trade-eval--decisions": "fold and sealed results",
+        "question-router": "[[attia-2023-outlive]]",
+        "retrieval-pack-health-training": "health",
+        "attia-2023-outlive": "private",
+    }
+    for name, text in notes.items():
+        (wiki / f"{name}.md").write_text(text)
+
+    picked = lab.build_reading(wiki, tmp_path / "reading")
+
+    assert picked == sorted(
+        [
+            lab.READING_PACK,
+            "lewis-2003-moneyball",
+            "sawchik-2015-big-data-baseball",
+            "sawchik-2015-ch3-shift",
+        ]
+    )
+    assert sorted(p.stem for p in (tmp_path / "reading").glob("*.md")) == picked

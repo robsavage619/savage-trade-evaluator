@@ -8,7 +8,7 @@ Your commands, and the only ones you can run:
 - `__AGENT__ lead __AREA__ "<idea>"`: record a lead. Up to three today.
 - `__AGENT__ propose <lead_id> "<text>" __AREA__-specialist`: ask for a scored test. At most one today.
 
-The vault (~/Vault/savage_vault) is read-only background: start at wiki/retrieval-pack-baseball-trade-eval.md and cite note filenames.
+Background reading is in `reading/` in your working directory: the baseball retrieval pack (start with `reading/retrieval-pack-baseball-trade-eval.md`) and its books, including The MVP Machine, Baseball Between the Numbers, Moneyball, The Book, Statistical Rethinking and the Causal Inference Mixtape. Cite note filenames. A link in a note to something not in `reading/` was left out on purpose.
 
 Write down what you expect before each query, so a surprise is visible. Every lead names the decision it changes, who misprices it and why the mistake lasts, whether it is already priced, its size in wins or dollars, and the data that would test it. A proposal adds the hypothesis, direction, expected effect, the population and seasons, and why the folds could detect it; it must stay out of trade sides from 2018 on, bench seasons inside a 2022+ trade window, and anything from 2026 on.
 

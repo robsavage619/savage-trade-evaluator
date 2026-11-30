@@ -105,6 +105,43 @@ def build_snapshot(src: Path = DUCKDB_PATH, dst: Path = LAB_PATH) -> str:
     return snapshot_id
 
 
+READING_PACK = "retrieval-pack-baseball-trade-eval"
+# Books the charter names that the pack does not link: MVP Machine, Baseball Between
+# the Numbers, Moneyball.
+READING_EXTRA_PREFIXES = ("lindbergh-2019-", "click-keri-2006-", "lewis-2003-")
+# The lab's own results (fold, holdout, sealed) live in these notes; never copied.
+READING_EXCLUDE_PREFIX = "trade-eval--"
+_WIKILINK = re.compile(r"\[\[([^\]|#]+)")
+_BOOK_PREFIX = re.compile(r"^(.+?-\d{4})-")
+
+
+def build_reading(wiki: Path, dst: Path) -> list[str]:
+    """Copy the agents' baseball reading from the vault wiki into ``dst``.
+
+    The set is chosen by rule, so it holds as the vault grows: the notes the baseball
+    retrieval pack links to, every chapter note of the books among them, and the
+    charter's other books, minus any ``trade-eval--`` note. Router and other-domain
+    packs are left out, and so is everything outside the selection (health, career,
+    investing).
+
+    Returns:
+        Note names copied, sorted.
+    """
+    pack = wiki / f"{READING_PACK}.md"
+    linked = {n for n in _WIKILINK.findall(pack.read_text()) if (wiki / f"{n}.md").exists()}
+    base = {n for n in linked if not n.startswith(("retrieval-pack-", "question-router"))}
+    prefixes = {m.group(1) + "-" for n in base if (m := _BOOK_PREFIX.match(n))}
+    prefixes |= set(READING_EXTRA_PREFIXES)
+    chapters = {p.stem for p in wiki.glob("*.md") if p.stem.startswith(tuple(prefixes))}
+    picked = sorted(
+        n for n in base | chapters | {READING_PACK} if not n.startswith(READING_EXCLUDE_PREFIX)
+    )
+    dst.mkdir(parents=True, exist_ok=True)
+    for name in picked:
+        (dst / f"{name}.md").write_text((wiki / f"{name}.md").read_text())
+    return picked
+
+
 def snapshot_id(path: Path = LAB_PATH) -> str:
     """The id of the snapshot an agent is reading."""
     with duckdb.connect(str(path), read_only=True) as conn:

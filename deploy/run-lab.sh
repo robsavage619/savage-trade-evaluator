@@ -6,7 +6,9 @@
 # Each agent runs with --restricted: user, project and local settings (their allow
 # lists and hooks) are ignored, Bash exists only for the exact lab_agent.py commands
 # listed, and file reads are confined to a bare work dir (copies of the charter and
-# protocol) plus the vault. Nothing an agent can run opens trades.db, data/, or scores.
+# protocol, plus a filtered baseball reading set from the vault). The trade-eval--
+# notes hold fold and sealed results and are never copied. Nothing an agent can run
+# opens trades.db, data/, or scores.
 # Token: savage-health-center's (~/.config/shc/claude-oauth) unless STE_CLAUDE_TOKEN_FILE
 # says otherwise; STE_LAB_LOCAL_LOGIN=1 uses this machine's own login (dry runs).
 set -u
@@ -23,6 +25,9 @@ say() { echo "$*" >> "$log"; }
 say "=== $(date '+%F %T') lab"
 
 command -v claude >/dev/null || { say "claude not found on PATH"; say "=== exit 127"; exit 127; }
+# Without --restricted the agents would load this repo's and the user's allow lists.
+claude --help 2>/dev/null | grep -q -- "--restricted" \
+  || { say "claude $(claude --version 2>&1) has no --restricted; update it"; say "=== exit 3"; exit 3; }
 if [ "${STE_LAB_LOCAL_LOGIN:-0}" != 1 ]; then
   token_file="${STE_CLAUDE_TOKEN_FILE:-$HOME/.config/shc/claude-oauth}"
   [ -f "$token_file" ] || { say "no token at $token_file"; say "=== exit 1"; exit 1; }
@@ -47,8 +52,20 @@ rm -rf "$WORK"
 mkdir -p "$WORK/docs/lab"
 cp docs/lab/CHARTER.md "$WORK/docs/lab/"
 cp docs/EXPERIMENT_PROTOCOL.md "$WORK/docs/"
+# Baseball reading from the vault, filtered by rule (lab.build_reading): never the
+# trade-eval-- results notes, never health, career or investing. The laptop has the
+# vault at ~/Vault; on the iMac savage-health-center's deploy syncs it to ~/.config/shc.
+wiki="${STE_LAB_VAULT_WIKI:-}"
+for c in "$HOME/Vault/savage_vault/wiki" "$HOME/.config/shc/vault/wiki"; do
+  [ -z "$wiki" ] && [ -f "$c/retrieval-pack-baseball-trade-eval.md" ] && wiki=$c
+done
+if [ -n "$wiki" ]; then
+  uv run python -c "import sys; from pathlib import Path; from savage_trade_evaluator.lab import build_reading; n = build_reading(Path(sys.argv[1]), Path(sys.argv[2])); print(f'reading: {len(n)} notes from {sys.argv[1]}')" \
+    "$wiki" "$WORK/reading" >> "$log" 2>&1 || say "reading copy failed; agents run without it"
+else
+  say "no vault wiki found; agents run without reading"
+fi
 AGENT="uv run --project $REPO python $REPO/scripts/lab_agent.py"
-VAULT="$HOME/Vault/savage_vault"
 
 areas=(talent_aging club_context contracts_prospects)
 area=${areas[$(( $(date +%j | sed 's/^0*//') % 3 + 1 ))]}
@@ -68,7 +85,7 @@ $(cat "$REPO/docs/lab/CHARTER.md")
 $(sed -n '1,/^## Motivation/p' "$REPO/docs/EXPERIMENT_PROTOCOL.md")"
   (cd "$WORK" && claude -p "$text" --restricted --strict-mcp-config \
     --model "$model" --effort high --tools "Bash,Read" --allowedTools "$allowed" \
-    --add-dir "$VAULT" --max-turns 120 < /dev/null >> "$log" 2>&1)
+    --max-turns 120 < /dev/null >> "$log" 2>&1)
 }
 
 say "--- specialist: $area"
