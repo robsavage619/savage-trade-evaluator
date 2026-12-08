@@ -5,9 +5,11 @@ dead-money + injured-list breakdowns. The HTML is server-rendered with
 clean ``<table id="table_active">`` / ``table_dead`` / ``table_injured``
 structures — fully scrapeable with a regex parser, no JS required.
 
-URL patterns confirmed working:
-- Current season: ``spotrac.com/mlb/<team-slug>/payroll/``
-- Historical:     ``spotrac.com/mlb/<team-slug>/payroll/_/year/<YYYY>``
+URL pattern, used for every season:
+``spotrac.com/mlb/<team-slug>/payroll/_/year/<YYYY>``
+
+The URL without a year rolls over to next season during the offseason, so it is
+never used, and a page whose title names another season is refused.
 
 Per-player row structure (9 columns in the active table):
   player_name | position | service_time | acquired_method | status |
@@ -28,7 +30,6 @@ import logging
 import re
 import time
 import unicodedata
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -97,19 +98,9 @@ TEAM_SLUG_BY_BREF: dict[str, str] = {
     "WSN": "washington-nationals",
 }
 
-PAYROLL_URL_CURRENT = "https://www.spotrac.com/mlb/{slug}/payroll/"
-PAYROLL_URL_HISTORICAL = "https://www.spotrac.com/mlb/{slug}/payroll/_/year/{year}"
-
-
-def _current_mlb_season() -> int:
-    """Live MLB season (calendar year). Only this season uses the no-year URL.
-
-    The current-payroll page reflects today's roster; requesting a past season
-    from it silently returns current-roster data mislabeled with that year.
-    Past seasons must use the historical (``/_/year/<YYYY>``) URL.
-    """
-    return datetime.now(UTC).year
-
+PAYROLL_URL = "https://www.spotrac.com/mlb/{slug}/payroll/_/year/{year}"
+# Page title: "2027 San Diego Padres Payroll Table"
+PAGE_SEASON_RE = re.compile(r"<title>\s*(\d{4})\b")
 
 # Spotrac money string patterns
 MONEY_RE = re.compile(r"\$?([\d,]+(?:\.\d+)?)")
@@ -221,12 +212,13 @@ def parse_payroll_table(
 def fetch_team_payroll(
     client: httpx.Client, team_bref: str, season: int
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Fetch + parse one team's payroll page. Returns (contract rows, totals)."""
+    """Fetch + parse one team's payroll page. Returns (contract rows, totals).
+
+    Raises:
+        SpotracIncompleteError: If the page served is not for ``season``.
+    """
     slug = TEAM_SLUG_BY_BREF[team_bref]
-    if season >= _current_mlb_season():
-        url = PAYROLL_URL_CURRENT.format(slug=slug)
-    else:
-        url = PAYROLL_URL_HISTORICAL.format(slug=slug, year=season)
+    url = PAYROLL_URL.format(slug=slug, year=season)
     r = client.get(url, timeout=30.0, follow_redirects=True)
     for attempt in range(MAX_429_RETRIES):
         if r.status_code != 429:
@@ -239,6 +231,12 @@ def fetch_team_payroll(
         r = client.get(url, timeout=30.0, follow_redirects=True)
     r.raise_for_status()
     html = r.text
+    title = PAGE_SEASON_RE.search(html)
+    served = int(title.group(1)) if title else None
+    if served != season:
+        raise SpotracIncompleteError(
+            f"spotrac {team_bref}: asked for {season}, page is for {served or 'an unknown season'}"
+        )
 
     all_rows: list[dict[str, Any]] = []
     for table_id, table_type in (

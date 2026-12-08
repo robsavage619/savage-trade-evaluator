@@ -14,7 +14,7 @@ def _client(statuses: list[int]) -> tuple[httpx.Client, list[int]]:
     def handler(request: httpx.Request) -> httpx.Response:
         status = statuses[min(len(seen), len(statuses) - 1)]
         seen.append(status)
-        return httpx.Response(status, text="<html></html>")
+        return httpx.Response(status, text="<title>2013 Payroll</title>")
 
     return httpx.Client(transport=httpx.MockTransport(handler)), seen
 
