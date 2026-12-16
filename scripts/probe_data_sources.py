@@ -110,13 +110,6 @@ PROBES: tuple[Probe, ...] = (
         "GET",
         "Annual list of every MLB international signing with bonuses.",
     ),
-    Probe(
-        "MLB.com transactions",
-        "html-scrape",
-        "https://www.mlb.com/transactions",
-        "GET",
-        "Daily transaction feed. Different shape than the Stats API.",
-    ),
     # === Salary / contract data ===
     Probe(
         "Spotrac MLB",
@@ -139,28 +132,7 @@ PROBES: tuple[Probe, ...] = (
         "HEAD",
         "Public-shared Google Sheet — direct CSV export possible.",
     ),
-    # === FanGraphs alt endpoints ===
-    Probe(
-        "FanGraphs leaders (HTML — known blocked)",
-        "fangraphs",
-        "https://www.fangraphs.com/leaders.aspx",
-        "GET",
-        "Cloudflare-gated per D-25. Confirming still blocked.",
-    ),
-    Probe(
-        "FanGraphs CSV export (alt endpoint)",
-        "fangraphs",
-        "https://www.fangraphs.com/api/leaders/major-league/data?pos=all&stats=bat&lg=all&qual=y&season=2023&season1=2023",
-        "GET",
-        "API-style endpoint sometimes works when HTML doesn't.",
-    ),
-    Probe(
-        "FanGraphs prospect grades 2024",
-        "fangraphs",
-        "https://www.fangraphs.com/prospects/the-board/2024-prospect-list/scouting-grades",
-        "GET",
-        "FV grades — the original D-15 gap.",
-    ),
+    # No FanGraphs or MLB.com probes: decision D8 (ingest/terms.py).
     # === Statcast additional ===
     Probe(
         "Baseball Savant sprint speed leaderboard",
@@ -184,13 +156,6 @@ PROBES: tuple[Probe, ...] = (
         "Custom CSV export for pitcher leaderboards.",
     ),
     # === MiLB / minor league ===
-    Probe(
-        "MiLB.com prospects landing page",
-        "milb",
-        "https://www.mlb.com/milb/prospects",
-        "GET",
-        "Top-100 list lazy-loaded JS (R-26 finding). Retest.",
-    ),
     Probe(
         "Baseball Cube",
         "html-scrape",

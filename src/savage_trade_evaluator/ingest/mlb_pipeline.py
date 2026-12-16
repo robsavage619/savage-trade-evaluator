@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 import pandas as pd
 
+from savage_trade_evaluator.ingest.terms import refuse_scripted_fetch
 from savage_trade_evaluator.storage import db
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ def _coerce_int(val: Any) -> int | None:
 
 def fetch_rankings(client: httpx.Client) -> list[dict[str, Any]]:
     """Pull the rankings page and extract the embedded ``data`` global."""
+    refuse_scripted_fetch("MLB.com")
     resp = client.get(RANKINGS_URL, headers=HEADERS, timeout=TIMEOUT)
     resp.raise_for_status()
     m = _DATA_GLOBAL_RE.search(resp.text)
@@ -95,6 +97,7 @@ def fetch_scouting(client: httpx.Client, mlbam_id: int) -> dict[str, Any]:
 
     Returns an empty dict if the report is missing or unparseable.
     """
+    refuse_scripted_fetch("MLB.com")
     resp = client.get(SCOUTING_URL, params={"playerId": mlbam_id}, headers=HEADERS, timeout=TIMEOUT)
     resp.raise_for_status()
     try:

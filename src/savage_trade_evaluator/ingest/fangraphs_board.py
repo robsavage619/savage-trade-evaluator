@@ -20,6 +20,7 @@ import pandas as pd
 
 from savage_trade_evaluator.config import DATA_DIR
 from savage_trade_evaluator.ingest.fangraphs_leaders import _firecrawl_scrape
+from savage_trade_evaluator.ingest.terms import refuse_scripted_fetch
 from savage_trade_evaluator.storage import db
 
 logger = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ def fetch_year(year: int, *, refresh: bool = False) -> Path:
     path = CACHE_DIR / f"board_{year}.json"
     if path.exists() and not refresh:
         return path
+    refuse_scripted_fetch("FanGraphs")
     key = os.environ.get("FIRECRAWL_API_KEY")
     if not key:
         raise RuntimeError("FIRECRAWL_API_KEY not set in environment")

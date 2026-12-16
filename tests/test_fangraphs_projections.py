@@ -58,6 +58,8 @@ def test_rerunning_a_day_replaces_it_and_a_new_day_adds_history(
         yield conn
 
     monkeypatch.setattr(fp.db, "connect", fake_connect)
+    # Storage only; the D8 refusal has its own tests.
+    monkeypatch.setattr(fp, "refuse_scripted_fetch", lambda source: None)
     for day, war in (
         (date(2026, 11, 12), 4.9),
         (date(2026, 11, 12), 5.1),

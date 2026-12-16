@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 import pandas as pd
 
 from savage_trade_evaluator.ingest.fetch import get_json, make_client
+from savage_trade_evaluator.ingest.terms import refuse_scripted_fetch
 from savage_trade_evaluator.storage import db
 
 if TYPE_CHECKING:
@@ -134,6 +135,7 @@ def _size(payload: object) -> str:
 
 def ingest_snapshot(client: httpx.Client, as_of: date, system: str, kind: str) -> int:
     """Fetch and store one system and kind for ``as_of``. Returns rows written."""
+    refuse_scripted_fetch("FanGraphs")
     rows = parse_projections(
         as_of, system, kind, get_json(client, URL.format(system=system, kind=kind))
     )
@@ -159,6 +161,7 @@ def ingest_all(as_of: date | None = None) -> int:
     Raises:
         RuntimeError: Naming what failed, after trying everything.
     """
+    refuse_scripted_fetch("FanGraphs")
     as_of = as_of or date.today()
     total, failed = 0, []
     with make_client() as client:

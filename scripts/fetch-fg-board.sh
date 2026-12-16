@@ -5,6 +5,9 @@
 # and everything printed (never the key) goes to data/fangraphs_cache/board/fetch.log.
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# Stop before asking for a key: decision D8 forbids this fetch.
+uv run python -c 'from savage_trade_evaluator.ingest.terms import refuse_scripted_fetch
+refuse_scripted_fetch("FanGraphs")' || exit 1
 mkdir -p data/fangraphs_cache/board
 log=data/fangraphs_cache/board/fetch.log
 

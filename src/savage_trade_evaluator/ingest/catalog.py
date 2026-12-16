@@ -576,8 +576,9 @@ CATALOG: tuple[StatSource, ...] = (
         ),
         target_table="fangraphs_batting_leaders",
         ingested=True,
-        blocked=False,
+        blocked=True,
         notes=(
+            "Scripted fetching off since 2026-12-16 (D8). "
             "FanGraphs batting leaderboards. Cloudflare gate bypassed via Firecrawl "
             "stealth proxy hitting the /api/leaders/major-league/data endpoint "
             "(type=8 full bundle). Curated ~50-col subset: park-adjusted rates "
@@ -596,8 +597,9 @@ CATALOG: tuple[StatSource, ...] = (
         primary_columns=("FIP", "xFIP", "SIERA", "WAR", "K%", "BB%", "GB%"),
         target_table="fangraphs_pitching_leaders",
         ingested=True,
-        blocked=False,
+        blocked=True,
         notes=(
+            "Scripted fetching off since 2026-12-16 (D8). "
             "FanGraphs pitching leaderboards. Same Firecrawl stealth bypass as "
             "batting. Curated subset: FIP/xFIP/SIERA, K-BB%, LOB%, batted-ball, "
             "FBv. Backfilled 2010-2024. Requires FIRECRAWL_API_KEY."
@@ -1064,7 +1066,9 @@ CATALOG: tuple[StatSource, ...] = (
         target_table="fg_projections",
         ingested=True,
         primary_columns=("xMLBAMID", "G", "PA", "WAR"),
+        blocked=True,
         notes=(
+            "Scripted fetching off since 2026-12-16 (D8). "
             "Ingested 2026-11-12: `ste ingest fangraphs-projections`, Steamer only, "
             "stored as dated snapshots (9,331 rows). "
             "Steamer projections with playing time and MLBAM ids (4,165 hitters). Current "
@@ -1080,7 +1084,9 @@ CATALOG: tuple[StatSource, ...] = (
         era_end=None,
         fetcher="fangraphs.com/api/depth-charts/roster?teamid=N",
         primary_columns=("mlbamid", "position", "role", "options", "servicetime", "injurynotes"),
+        blocked=True,
         notes=(
+            "Scripted fetching off since 2026-12-16 (D8). "
             "Depth chart with options remaining, exact service time, injury notes and level, "
             "about 170 rows per club. Current state only. Unofficial JSON endpoint."
         ),
@@ -1095,7 +1101,9 @@ CATALOG: tuple[StatSource, ...] = (
         primary_columns=("fg_player_id", "mlbam_id", "fv", "eta", "birth_date", "sign_bonus"),
         target_table="fangraphs_board",
         ingested=True,
+        blocked=True,
         notes=(
+            "Scripted fetching off since 2026-12-16 (D8). "
             "Ingested 2026-11-29: 10,813 prospect-seasons 2017-2026 via Firecrawl "
             "(scripts/fetch-fg-board.sh asks for the key), cached under "
             "data/fangraphs_cache/board/. MLBAM id bridged for 89% (Chadwick FanGraphs id, then "
@@ -1111,7 +1119,11 @@ CATALOG: tuple[StatSource, ...] = (
         era_end=None,
         fetcher="fangraphs.com/api/leaders/major-league/data?season=YYYY&type=8",
         primary_columns=("xMLBAMID", "WAR"),
-        notes="fWAR per season with MLBAM ids; 2025 and 2026 answer. Our tables stop at 2024.",
+        blocked=True,
+        notes=(
+            "Scripted fetching off since 2026-12-16 (D8). "
+            "fWAR per season with MLBAM ids; 2025 and 2026 answer. Our tables stop at 2024."
+        ),
     ),
     StatSource(
         name="savant-extra-leaderboards",
@@ -1204,7 +1216,9 @@ CATALOG: tuple[StatSource, ...] = (
         ),
         target_table="mlb_pipeline_prospects",
         ingested=True,
+        blocked=True,
         notes=(
+            "Scripted fetching off since 2026-12-16 (D8). "
             "MLB Pipeline current top-100 with 20-80 scouting grades. Plain httpx "
             "(no Cloudflare/Firecrawl): rankings page embeds a 'data' JS global; "
             "per-player /scouting-report endpoint carries tool grades + Overall "

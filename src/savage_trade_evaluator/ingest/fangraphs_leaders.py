@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import pandas as pd
 
+from savage_trade_evaluator.ingest.terms import refuse_scripted_fetch
 from savage_trade_evaluator.storage import db
 
 if TYPE_CHECKING:
@@ -149,6 +150,7 @@ _INT_COLS = frozenset({"mlbam_id", "g", "pa", "ab", "w", "l", "gs", "tbf"})
 
 def _firecrawl_scrape(url: str, api_key: str) -> str:
     """POST to Firecrawl /v1/scrape with stealth proxy; return the raw body string."""
+    refuse_scripted_fetch("FanGraphs")
     resp = httpx.post(
         FIRECRAWL_SCRAPE_URL,
         headers={"Authorization": f"Bearer {api_key}"},
@@ -261,6 +263,7 @@ def ingest_year(stats: str, season: int, api_key: str | None = None) -> int:
     """
     if stats not in ("bat", "pit"):
         raise ValueError(f"stats must be 'bat' or 'pit', got {stats!r}")
+    refuse_scripted_fetch("FanGraphs")
     key = api_key or os.environ.get("FIRECRAWL_API_KEY")
     if not key:
         raise RuntimeError("FIRECRAWL_API_KEY not set in environment")
@@ -320,6 +323,7 @@ def ingest_range(
 
     Returns a dict of {"{stats}-{season}": rows} plus a "TOTAL" key.
     """
+    refuse_scripted_fetch("FanGraphs")
     key = os.environ.get("FIRECRAWL_API_KEY")
     if not key:
         raise RuntimeError("FIRECRAWL_API_KEY not set in environment")

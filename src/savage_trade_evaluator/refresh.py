@@ -88,7 +88,6 @@ def ingest_steps(season: int) -> list[Step]:
             _ste("ingest", "mlb-free-agents", "--start", str(season - 1), "--end", s),
             "warn",
         ),
-        Step("fangraphs-projections", _ste("ingest", "fangraphs-projections"), "warn"),
         Step("spotrac", _ste("ingest", "spotrac", "--year", s), "warn"),
         Step("spotrac-terms", _ste("ingest", "spotrac-terms", "--year", s), "warn"),
     ]
