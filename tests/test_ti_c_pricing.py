@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import cast
 
 import duckdb
 import numpy as np
@@ -121,13 +122,14 @@ def test_comparables_use_only_earlier_priced_deals_and_show_every_exclusion() ->
     target = pool.iloc[20]
     est = ti_price.comparable_estimate(target, pool, k=6)
     assert est.n_comparables == 6
-    assert all(c["event_id"] < 20 and c["event_id"] != 3 for c in est.comparables)
+    assert all(cast("float", c["event_id"]) < 20 and c["event_id"] != 3 for c in est.comparables)
     assert est.exclusions["not_known_by_cutoff"] == 9  # deals 21..29
     assert est.exclusions["price_unresolved"] == 1
     assert est.p10 is not None and est.p50 is not None and est.p90 is not None
     assert est.p10 <= est.p50 <= est.p90
     assert est.p50_without_closest is not None and est.closest_effect is not None
-    assert est.comparables[0]["distance"] <= est.comparables[-1]["distance"]
+    first, last = est.comparables[0]["distance"], est.comparables[-1]["distance"]
+    assert cast("float", first) <= cast("float", last)
 
 
 def test_too_few_comparables_returns_no_estimate_not_zero() -> None:
