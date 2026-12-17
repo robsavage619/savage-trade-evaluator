@@ -79,6 +79,8 @@ extend-immutable-calls = ["typer.Option", "typer.Argument"]
 # E402: sys.path bootstrap precedes imports. D: scripts don't need docstrings.
 # E501: research scripts print wide fixed-width tables. RUF001/2/3: intentional
 # typographic unicode (em-dashes, ×, β) in printed research output.
+# The labor timeline is a wide data table; each row carries its own source quote.
+"src/savage_trade_evaluator/rules/timeline.py" = ["E501"]
 "scripts/*" = ["E402", "D", "E501", "RUF001", "RUF002", "RUF003"]
 
 [tool.pyright]
