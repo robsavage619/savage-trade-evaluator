@@ -1,0 +1,177 @@
+"""Comparable-deal pricing (run ti-20261216-1, worker C).
+
+A deal's *price* is what the buyer surrendered, measured on the trade date: the
+expected rights-period WAR of the players it sent (``ti_forecast``), plus, for dated
+prospect grades, an empirical tier value. Realized WAR of the same players is kept apart
+as ``outcome_obs``. Dimensions stay separate in ``package_dims`` until a conversion has
+been validated; ``price_war`` exists only when every surrendered leg is resolved.
+
+Comparable selection is by nearest dimensions among deals dated strictly before the
+target. Every comparable, its distance and every exclusion is returned.
+"""
+
+# pyright: reportAttributeAccessIssue=false, reportCallIssue=false, reportArgumentType=false
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+# Provisional rule epochs (worker B owns the real timeline). Used only to flag
+# cross-agreement comparisons: CBA years by the first season played under each.
+EPOCHS = ((2012, 2016, "2012-16"), (2017, 2021, "2017-21"), (2022, 2026, "2022-26"))
+DIST_DIMS = ("acq_war", "control_left_max", "pitcher_share", "deadline_gap_days", "n_acq")
+MIN_PRICE_COMPARABLES = 5
+
+
+def epoch_of(season: int) -> str:
+    """Provisional agreement epoch for a season (``pre-2012`` before the table starts)."""
+    for lo, hi, name in EPOCHS:
+        if lo <= season <= hi:
+            return name
+    return "pre-2012" if season < 2012 else "post-2026"
+
+
+def deadline_gap_days(date: pd.Timestamp) -> int:
+    """Days from July 31 of the deal's year (negative before, positive after)."""
+    return int((date - pd.Timestamp(year=date.year, month=7, day=31)).days)
+
+
+def tier_bucket(fv: float) -> str:
+    """Prospect grade bucket used by the tier map."""
+    if fv <= 40:
+        return "fv<=40"
+    if fv <= 45:
+        return "fv45"
+    if fv <= 50:
+        return "fv50"
+    return "fv55+"
+
+
+def tier_map(board_war: pd.DataFrame, min_n: int = 30) -> dict[str, float]:
+    """Expected window WAR (any club) by prospect grade bucket.
+
+    Args:
+        board_war: One row per (board season, player) with ``fv`` and ``war`` (the
+            realized window WAR, 0 when the player never appeared). Only boards whose
+            window was final at the decision date may be passed.
+        min_n: Smallest bucket size; thinner buckets borrow from the next one up.
+
+    Returns:
+        Mapping bucket -> mean WAR. Empty when there is no data.
+    """
+    if board_war.empty:
+        return {}
+    d = board_war.assign(b=board_war["fv"].map(tier_bucket))
+    means: dict[str, float] = {}
+    members: list[str] = []
+    pooled: list[float] = []
+    for b in ("fv55+", "fv50", "fv45", "fv<=40"):  # thin top buckets pool downward
+        members.append(b)
+        pooled += d.loc[d["b"] == b, "war"].tolist()
+        if len(pooled) >= min_n:
+            means.update({m: float(np.mean(pooled)) for m in members})
+            members, pooled = [], []
+    return means
+
+
+@dataclass
+class Estimate:
+    """A comparable-based price estimate with every input that produced it."""
+
+    p10: float | None
+    p50: float | None
+    p90: float | None
+    n_comparables: int
+    comparables: list[dict[str, object]] = field(default_factory=list)
+    exclusions: dict[str, int] = field(default_factory=dict)
+    p50_without_closest: float | None = None
+    closest_effect: float | None = None
+    median_distance: float | None = None
+    missing_reason: str | None = None
+
+
+def _wq(values: np.ndarray, weights: np.ndarray, q: float) -> float:
+    o = np.argsort(values, kind="stable")
+    cum = np.cumsum(weights[o]) / weights.sum()
+    return float(values[o][min(int(np.searchsorted(cum, q - 1e-12)), len(values) - 1)])
+
+
+def comparable_estimate(
+    target: pd.Series,
+    pool: pd.DataFrame,
+    k: int = 10,
+    scale: pd.Series | None = None,
+    same_epoch_only: bool = False,
+) -> Estimate:
+    """Price quantiles from the ``k`` nearest earlier, fully priced deals.
+
+    Args:
+        target: Deal dimensions (needs ``event_id``, ``date``, ``season`` and DIST_DIMS).
+        pool: Candidate deals with the same columns plus ``price_war``.
+        k: Neighbors kept.
+        scale: Per-dimension scale; defaults to the pool's inter-quartile range.
+        same_epoch_only: Drop deals from other provisional agreement epochs.
+
+    Returns:
+        An :class:`Estimate`. ``p50_without_closest`` and ``closest_effect`` show what
+        removing the single closest deal does to the median.
+    """
+    excl: dict[str, int] = {}
+    cand = pool[pool["event_id"] != target["event_id"]]
+    keep = cand["date"] < target["date"]
+    excl["not_known_by_cutoff"] = int((~keep).sum())
+    cand = cand[keep]
+    priced = cand["price_war"].notna()
+    excl["price_unresolved"] = int((~priced).sum())
+    cand = cand[priced]
+    if same_epoch_only:
+        same = cand["season"].map(epoch_of) == epoch_of(int(target["season"]))
+        excl["other_agreement_epoch"] = int((~same).sum())
+        cand = cand[same]
+    if len(cand) < MIN_PRICE_COMPARABLES:
+        return Estimate(
+            None,
+            None,
+            None,
+            len(cand),
+            exclusions=excl,
+            missing_reason=f"fewer_than_{MIN_PRICE_COMPARABLES}_comparables",
+        )
+    if scale is None:
+        scale = pool[list(DIST_DIMS)].quantile(0.75) - pool[list(DIST_DIMS)].quantile(0.25)
+    scale = scale.replace(0, 1.0).fillna(1.0)
+    diffs = (cand[list(DIST_DIMS)] - target[list(DIST_DIMS)].astype(float)).abs() / scale
+    dist = diffs.mean(axis=1, skipna=True)
+    order = dist.sort_values(kind="stable").index[:k]
+    near = cand.loc[order]
+    d = dist.loc[order].to_numpy()
+    w = 1.0 / (0.25 + d)
+    vals = near["price_war"].to_numpy(dtype=float)
+    p50 = _wq(vals, w, 0.5)
+    wo = near.iloc[1:]
+    p50_wo = _wq(wo["price_war"].to_numpy(dtype=float), w[1:], 0.5) if len(wo) >= 3 else None
+    comps = [
+        {
+            "event_id": int(r["event_id"]),
+            "date": str(r["date"].date()),
+            "distance": float(dd),
+            "price_war": float(r["price_war"]),
+            "epoch": epoch_of(int(r["season"])),
+            "cross_agreement": epoch_of(int(r["season"])) != epoch_of(int(target["season"])),
+        }
+        for (_, r), dd in zip(near.iterrows(), d, strict=True)
+    ]
+    return Estimate(
+        p10=_wq(vals, w, 0.1),
+        p50=p50,
+        p90=_wq(vals, w, 0.9),
+        n_comparables=len(near),
+        comparables=comps,
+        exclusions=excl,
+        p50_without_closest=p50_wo,
+        closest_effect=None if p50_wo is None else p50_wo - p50,
+        median_distance=float(np.median(d)),
+    )
