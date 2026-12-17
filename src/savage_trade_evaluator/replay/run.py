@@ -277,6 +277,36 @@ def _summ(est: ti_price.Estimate) -> dict[str, Any]:
     }
 
 
+def _scale_sensitivity(tb: pd.Series, pool: pd.DataFrame, est: Any) -> dict[str, Any]:
+    """Range of p10 and leave-closest-out p50 when one distance dimension counts half or double.
+
+    The ten neighbors' weights are 1 / (0.25 + distance), and distance divides each dimension by
+    the pool's inter-quartile range. A different pool or scale reorders ranks 2 to 5 and moves
+    the weighted 10th percentile and the leave-one-out median between neighboring prices.
+    """
+    dims = list(ti_price.DIST_DIMS)
+    base = (pool[dims].quantile(0.75) - pool[dims].quantile(0.25)).replace(0, 1.0).fillna(1.0)
+    p10s = [est.p10]
+    wos = [est.p50_without_closest]
+    for dim in dims:
+        for mult in (0.5, 2.0):
+            scale = base.copy()
+            scale[dim] = scale[dim] * mult
+            e = ti_price.comparable_estimate(tb, pool, k=10, scale=scale)
+            p10s.append(e.p10)
+            wos.append(e.p50_without_closest)
+    p10v = [v for v in p10s if v is not None]
+    wov = [v for v in wos if v is not None]
+    return {
+        "method": "each distance dimension scaled 0.5x and 2x in turn, plus the headline",
+        "p10_min": min(p10v) if p10v else None,
+        "p10_max": max(p10v) if p10v else None,
+        "p50_without_closest_min": min(wov) if wov else None,
+        "p50_without_closest_max": max(wov) if wov else None,
+        "n_variants": len(p10s),
+    }
+
+
 def price_block(
     case: Case, ctx: dict[str, Any], snapshot_id: str, control_seasons: int
 ) -> dict[str, Any]:
@@ -308,6 +338,7 @@ def price_block(
         (pool["is_rental"] == bool(tb["control_left_max"] <= 1)) & (pool["pitcher_share"] >= 0.5)
     ]
     subset = ti_price.comparable_estimate(tb, cls, k=min(10, max(len(cls), 1)))
+    scale_sens = _scale_sensitivity(tb, pool, est)
     names = ctx["desc"]
     comps = []
     for c in est.comparables:
@@ -323,6 +354,7 @@ def price_block(
                 "acq_war": None if r is None else r["acq_war"],
                 "control_left_max": None if r is None else r["control_left_max"],
                 "is_rental": None if r is None else bool(r["is_rental"]),
+                "pitcher_share": None if r is None else float(r["pitcher_share"]),
                 "has_ptbnl": None if r is None else bool(r["has_ptbnl"]),
             }
         )
@@ -345,6 +377,7 @@ def price_block(
         "excluded_not_known_by_cutoff_in_pool": excluded_later,
         "excluded_incomplete_dimensions": excluded_incomplete,
         "n_rentals_among_comparables": int(sum(bool(c["is_rental"]) for c in comps)),
+        "scale_sensitivity": scale_sens,
         "same_epoch_only": _summ(same),
         "c_proxy_control": _summ(proxy),
         "same_class_pitchers": {**_summ(subset), "pool_n": len(cls)},
