@@ -1,0 +1,152 @@
+"""Replay one real deadline rental and two control cases through the merged A, B, C and D code.
+
+Run (read-only snapshot; outputs go to TI_OUT, copy them into lead/replay afterwards):
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=<tl-lead>/src:<pa-D>/src \
+  STE_DUCKDB_PATH=<run>/snapshots/trades.db TI_OUT=$TMPDIR TI_LEDGER=<run>/A/ledger \
+  python scripts/ti_replay.py [case_key ...]
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import warnings
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+
+from savage_trade_evaluator.modeling import ti_forecast
+from savage_trade_evaluator.replay import data as D  # noqa: N812
+from savage_trade_evaluator.replay import page, run
+from savage_trade_evaluator.replay.cases import CASES, Case
+from savage_trade_evaluator.storage import db
+
+warnings.filterwarnings("ignore")
+OUT = Path(os.environ.get("TI_OUT", os.environ.get("TMPDIR", "/tmp")))
+LEDGER = Path(os.environ["TI_LEDGER"])
+
+
+def load_c_pricing() -> Any:
+    """Import worker C's price script as a module (it is a script, not a package member)."""
+    path = Path(__file__).with_name("ti_c_price_eval.py")
+    spec = importlib.util.spec_from_file_location("ti_c_price_eval", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["ti_c_price_eval"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def pricing_context(
+    mod: Any, case: Case, snap: str, legs: pd.DataFrame, descs: dict[int, str]
+) -> dict[str, Any]:
+    """Deals for 2013 through the case season, each priced by a model fit before that Jan 1."""
+    y = int(case.deal_date[:4])
+    rows: list[dict[str, Any]] = []
+    cur_y: Any = None
+    model_y: Any = None
+    for yy in range(2013, y + 1):
+        cur, _tmap, model = mod.leg_values(legs, yy)
+        if cur.empty:
+            continue
+        rows += mod.deals_for_year(cur, yy, f"{yy}-01-01", snap)
+        if yy == y:
+            cur_y, model_y = cur, model
+    deals = pd.DataFrame(rows)
+    leg = cur_y[
+        (cur_y["trade_event_id"] == case.event_id) & (cur_y["mlb_player_id"] == case.player_id)
+    ]
+    scenarios = ti_forecast.scenario_table(model_y, leg.iloc[[0]]) if len(leg) else None
+    p_app = None
+    if len(leg):
+        p, _, _ = ti_forecast.predict_legs(model_y, leg.iloc[[0]])
+        p_app = float(p[0])
+    sur = cur_y[
+        (cur_y["trade_event_id"] == case.event_id) & (cur_y["from_team_bref"] == case.buyer.bref)
+    ]
+    return {
+        "deals": deals,
+        "desc": descs,
+        "model_version": mod.MODEL_VERSION,
+        "training_cutoff": f"{y}-01-01",
+        "scenarios": scenarios,
+        "p_appear": p_app,
+        "surrendered_text": [
+            f"player {int(r['mlb_player_id'])} (value {r['value']:.3f} via {r['value_src']})"
+            if pd.notna(r["value"])
+            else f"player {int(r['mlb_player_id'])} (value unresolved)"
+            for _, r in sur.iterrows()
+        ],
+    }
+
+
+def main() -> None:
+    keys = sys.argv[1:] or list(CASES)
+    mod = load_c_pricing()
+    snap = mod.snapshot_id()
+    legs = mod.load()
+    with db.connect(read_only=True) as conn:
+        descs = {
+            int(a): b
+            for a, b in conn.execute(
+                "SELECT trade_event_id, description FROM trade_events"
+            ).fetchall()
+        }
+        hist = D.load_history(conn, 2018)
+        fit = D.fit_shrinkage(hist, 2018)
+        sal_df = conn.execute(
+            "SELECT mlb_player_id, MAX(base_salary) b FROM spotrac_player_contracts WHERE season = 2018 GROUP BY 1"
+        ).df()
+        sal_df = sal_df.dropna()
+        sal = {int(a): int(b) for a, b in zip(sal_df["mlb_player_id"], sal_df["b"], strict=True)}
+        for key in keys:
+            case = CASES[key]
+            ctx = pricing_context(mod, case, snap, legs, descs)
+            led = run.ledger_block(case, LEDGER, snap)
+            st = run.staff_block(conn, case, hist, fit)
+            tgt = run.rate_block(hist, fit, case.player_id, int(case.deal_date[:4]))
+            fb = D.league_starter_ra9(hist, int(case.deal_date[:4]) - 1)
+            alloc = run.allocation_block(case, st, tgt, fb)
+            fut = run.future_block(case, st, tgt, fb)
+            rules = run.rules_block(case, st)
+            proj = rules["rights_projection"]
+            ctrl = proj["control_through"] - int(case.deal_date[:4]) + 1
+            price = run.price_block(case, ctx, snap, ctrl)
+            rec: dict[str, Any] = {
+                "record_type": "decision_replay",
+                "version": run.REPLAY_VERSION,
+                "case": case.key,
+                "role": case.role,
+                "label": case.label,
+                "substitution": case.substitution,
+                "snapshot_id": snap,
+                "cutoff": f"{case.deal_date} morning",
+                "seed": run.SEED,
+                "ledger": led,
+                "staff": st,
+                "target_rate": tgt,
+                "shrinkage_fit": {k: v for k, v in fit.items() if k != "table"},
+                "shrinkage_table_rmse": fit["table"],
+                "allocation": alloc,
+                "future": fut,
+                "price": price,
+                "rules": rules,
+                "economics": run.econ_block(case, st, sal),
+                "contract_notes": list(case.contract_notes),
+                "ceiling": run.ceiling_block(case, alloc, fut, price),
+                "retrospective": {
+                    "status": "subsequent production, never an input",
+                    "rows": run.retrospective(conn, case),
+                },
+            }
+            rec = run._j(rec)
+            (OUT / f"{case.key}.json").write_text(json.dumps(rec, separators=(",", ":")))
+            (OUT / f"{case.key}.md").write_text(page.render(rec))
+            print(case.key, "ok", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()
