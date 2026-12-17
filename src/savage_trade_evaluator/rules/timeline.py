@@ -4,11 +4,13 @@ Rows follow the run's INTERFACE rule_row plus extra fields for the brief's separ
 (signing date, effective season, first affected deadline, transition rule, category).
 
 evidence_status:
+  primary_verified     read in the agreement text (file, article and a short quote are in source_loc)
   secondary_fetched    text read on a fetched secondary page (URL and what it said are in source_loc)
   recalled_unverified  recollection with no fetched text; a lead, not a fact
-  absent               searched and nothing found, or the primary source was blocked
-No row is primary-verified: the MLBPA agreement, the SABR box PDFs and the MLB glossary
-were unreachable. Code that depends on a row must carry its flags forward.
+  absent               searched and nothing found
+The 1997-2001 through 2022-26 agreements were read; the 1970, 1976 and 1990-93 PDFs are scans
+with no text layer and were not. Rows still carrying ``primary_text_not_read`` rest on secondary
+or recalled evidence; code that depends on one must carry that flag forward.
 
 Export: ``python -m savage_trade_evaluator.rules.timeline out.jsonl``.
 """
@@ -1213,6 +1215,341 @@ _row(
     season=2026,
     transition="n/a",
     missing="blocked sources; add mlbplayers.com and the SABR box host to the egress allowlist, or supply the PDF",
+)
+
+# ---- primary-text verification (Rob supplied the SABR agreement PDFs; text read with pdftotext -layout)
+_DOCS = {
+    "1997": (
+        "1997-2001 Collective Bargaining Agreement 1.pdf",
+        "https://sabr.box.com/s/e1t4ddpse0gs9d5f7933m6au8nybqr5p",
+    ),
+    "2002": (
+        "2002-2006 Basic Agreement.pdf",
+        "https://sabr.box.com/s/l8xd0qoredlouskf1s282gog0wuwlgc7",
+    ),
+    "2007": (
+        "2007-2011 Collective Bargaining Agreement.pdf",
+        "https://sabr.box.com/s/l03xaw63kcxnc00y28b1ks20qz5gqv3i",
+    ),
+    "2012": (
+        "2012-2016 Collective Bargaining Agreement.pdf",
+        "https://sabr.box.com/s/frrqc2896iew9z46vm4nze1cncamhkec",
+    ),
+    "2017": (
+        "2017-2021 MLB Basic Agreement.pdf",
+        "https://sabr.box.com/shared/static/9k7zzjc1ejxk4ngla5clgn7b2027sr2c.pdf",
+    ),
+    "2022": (
+        "2022-2026 Basic Agreement.pdf",
+        "https://sabr.box.com/shared/static/gqz669xschpch4dnz5z1voeb948gvmep.pdf",
+    ),
+}
+PRIMARY = "primary_verified"
+
+
+def _prim(rid: str, doc: str, loc: str, **upd) -> None:
+    """Mark a row verified against the agreement text; ``loc`` names the article and a short quote."""
+    r = {x["rule_id"]: x for x in ROWS}[rid]
+    name, url = _DOCS[doc]
+    r.update(evidence_status=PRIMARY, source_url=url, source_loc=f"{name}: {loc}", **upd)
+    r["quality_flags"] = [f for f in r["quality_flags"] if f != "primary_text_not_read"]
+    if r["known_date"] is not None and "missing_reason" not in upd:
+        r["missing_reason"] = None
+
+
+def _note(rid: str, text: str) -> None:
+    r = {x["rule_id"]: x for x in ROWS}[rid]
+    r["notes"] = (r["notes"] + " " + text).strip()
+
+
+_prim(
+    "R-1996-BA",
+    "1997",
+    "preamble 'dated as of the 7th of December 1996'; 'effective January 1, 1997'",
+    signing_date="1996-12-07",
+    known_date="1996-12-07",
+    effective_date="1997-01-01",
+    provision="Agreement dated Dec 7 1996, effective Jan 1 1997; luxury tax in Art. XXIII; ends Oct 31 2000 unless extended to 2001 (Art. XXVII)",
+    notes="Corrects the recalled signing date 1996-11-26. Known date is the agreement's own date; an earlier announcement is possible. Revenue sharing not checked.",
+)
+_prim(
+    "R-1997-CBT",
+    "1997",
+    "Art. XXIII(B)(1),(2),(5): 'The Luxury Tax rate shall be 35% in the 1997 and 1998'",
+    provision="Luxury tax 1997-99: thresholds $51M, $55M, $58.9M (raised to the mean of the 5th and 6th payrolls when higher), rate 35%, 35%, 34%",
+    notes="Wikipedia's 'top five payrolls' is the 5th/6th payroll midpoint adjustment, Art. XXIII(B)(3). No tax in 1996, 2000 or 2001.",
+)
+_prim(
+    "R-2000-CBT-OFF",
+    "1997",
+    "Art. XXIII(B)(1): 'There shall be no Luxury Tax in the 2000 Contract Year'",
+    provision="No luxury tax in 2000, nor in 2001 if the union extended the agreement",
+)
+_prim(
+    "R-2002-BA",
+    "2002",
+    "preamble 'This Agreement, effective September 30, 2002'; term 'shall terminate on December 19, 2006'",
+    effective_date="2002-09-30",
+    provision="Agreement effective Sept 30 2002, terminates Dec 19 2006; tax returns for the 2003 Contract Year",
+    notes="Signing date 2002-08-30 is still recalled.",
+)
+_prim(
+    "R-2003-CBT",
+    "2002",
+    "Art. XXIII(B)(2)-(3): 'The Tax Threshold shall be $117 Million in the 2003 Contract'",
+    provision="Thresholds $117M (2003), $120.5M, $128M, $136.5M (2006); 17.5% in 2003; 22.5% first time, 30% second, 40% third or fourth, counted by years over during the agreement; a first-time 2006 payer pays nothing",
+    notes="Counts years over during the agreement, not consecutive years (Art. XXIII(B)(3)).",
+)
+_prim(
+    "R-2006-BA",
+    "2007",
+    "preamble 'This Agreement, effective December 20, 2006'; term 'shall terminate on December 11, 2011'",
+    effective_date="2006-12-20",
+    provision="Agreement effective Dec 20 2006, terminates Dec 11 2011; the tax rate moves one level down per year under the threshold",
+    mechanism="Rate ladder 22.5/30/40% that steps up per year over and down one level per year under; a 30% payer under for one year stays at 30%.",
+    notes="Corrects the secondary claim of consecutive-season resets: Art. XXIII(B)(3)(c) steps down one level; a full reset needs two years under.",
+)
+_prim(
+    "R-2007-CBT",
+    "2007",
+    "Art. XXIII(B)(2)-(3): 'The Tax Threshold shall be $148 Million in the 2007 Contract'",
+    provision="Thresholds $148M (2007), $155M, $162M, $170M, $178M (2011); rates 22.5/30/40% as a ratchet (one level up per year over, one down per year under)",
+    notes="Not a consecutive-count schedule, so cbt.py does not encode 2007-2011.",
+)
+_prim(
+    "R-2006-TYPEAB",
+    "2007",
+    "Art. XX(B)(4): 'Type A Player shall be a Player who ranks in the upper twenty percent'",
+    category="cba_provision",
+    provision="Type A (top 20% of position group) and Type B (next 20%) free agents carry draft pick compensation if offered arbitration or signed before Dec 1; Type A gets a signing-club pick plus a special pick, Type B a special pick",
+    mechanism="Elias-style ranking decides compensation; no single offer amount.",
+    confidence="high",
+    notes="Not unchanged: the 2002-06 text has Types A, B and C (Art. XX(B)(4)); 2007-11 has A and B only.",
+)
+_prim(
+    "R-2011-BA",
+    "2012",
+    "preamble 'This Agreement, effective December 12, 2011'; term 'shall terminate on December 1, 2016'",
+    effective_date="2011-12-12",
+    provision="Agreement effective Dec 12 2011, terminates Dec 1 2016",
+    transition_rule="Type A/B and Elias rankings do not appear in the 2012-16 text; the qualifying offer governs (Art. XX(B)(3)-(4))",
+    notes="Signing date 2011-11-22 is still recalled.",
+)
+_prim(
+    "R-2012-QO",
+    "2012",
+    "Art. XX(B)(3): 'under reserve (without interruption) to the same Club'",
+    provision="Qualifying offer equal to the average of the 125 highest salaries; former club gets one Special Draft Choice after the last first-round selection; signing club forfeits its highest pick outside the top ten; no once-per-career limit in this text",
+    mechanism="Only a club that held the player since Opening Day can tender; a midseason acquirer cannot.",
+    confidence="high",
+    direction="seller keeps one compensation pick; buyer gets none",
+    notes="Corrects the recalled once-per-career limit: that clause first appears in the 2017-21 text.",
+)
+_prim(
+    "R-2012-WC2",
+    "2012",
+    "Art. V: 'ten Clubs shall qualify for Post-Season play' with a single-game Wild Card round",
+    provision="Ten postseason clubs: three division champions and two wild cards per league, wild cards play one game",
+    confidence="high",
+)
+_prim(
+    "R-2012-CBT",
+    "2012",
+    "Art. XXIII(B)(2): '$178 Million in the 2012 Contract Year, $178 Million in the 2013'",
+    provision="Thresholds 2012-16: $178M, $178M, $189M, $189M, $189M; 2012 rates 20/30/40/42.5% set from the 2011 rate level; 2013-16 rates 17.5/30/40/50% set from the prior-year rate",
+    confidence="high",
+    missing_reason=None,
+)
+_prim(
+    "R-2012-POOLS",
+    "2012",
+    "Art. XX(B)(4)(c)(ii): 'draft selections obtained in the Competitive Balance Lotteries'",
+    provision="Rule 4 Signing Bonus Pools with forfeiture; Competitive Balance Lottery picks exist and can be assigned between clubs",
+    notes="International pool terms were seen in an attachment but not checked in detail.",
+)
+_prim(
+    "R-2016-BA",
+    "2017",
+    "preamble 'This Agreement, effective December 1, 2016'; term 'shall terminate on December 1, 2021'",
+    effective_date="2016-12-01",
+    provision="Agreement effective Dec 1 2016, terminates Dec 1 2021 11:59 PM ET",
+    notes="Signing date 2016-11-30 is still recalled.",
+)
+_prim(
+    "R-2017-CBT",
+    "2017",
+    "Art. XXIII(B)(2)-(5): 'shall be $195 million in the 2017 Contract Year'",
+    provision="Thresholds $195M (2017) to $210M (2021); rates 20/30/50%; +12% from $20M over, +45% (42.5% first-time) from $40M over; 2017 phase-in; second-surcharge draft penalty from 2018",
+    transition_rule="2017 tax is the lesser of the full tax and the average of it and the tax under the old $189M schedule (Art. XXIII(B)(5)); 2012-16 payer years count toward status (B)(3)(b)",
+    confidence="high",
+    missing_reason=None,
+)
+_prim(
+    "R-2017-QO",
+    "2017",
+    "Art. XX(B)(3): 'has never previously received a Qualifying Offer'",
+    provision="Once-per-career limit added; former club's pick after Competitive Balance Round B, after round one for a revenue-sharing payee when the player signs for $50M+, after round four for a CBT payor; signing club forfeits 2nd and 5th picks (CBT payor), 3rd (payee) or 2nd, plus pool cuts",
+    mechanism="Seller's pick value now depends on its own revenue-sharing and CBT status and on the contract size.",
+    confidence="high",
+    direction="seller pick value tiered by club status",
+    effective_date="2016-12-01",
+    transition_rule="first class affected: free agents after the 2017 season",
+)
+_prim(
+    "R-2022-BA",
+    "2022",
+    "preamble 'This Agreement, effective March 10, 2022'; Art. XXVI 'terminate on December 1, 2026'",
+    effective_date="2022-03-10",
+    provision="Agreement effective Mar 10 2022, terminates Dec 1 2026 at 11:59 PM ET",
+    confidence="high",
+    transition_rule="expires after the 2026 season; 2022 deadline date is not in the agreement text",
+)
+_prim(
+    "R-2022-CBT",
+    "2022",
+    "Art. XXIII(B)(2): 'and $244 million in the 2026 Contract Year'",
+    provision="Thresholds $230M, $233M, $237M, $241M, $244M (2022-26); +20/+40/+60M surcharge bands at 12%, 45% (42.5% first-time), 60%; rates 20/30/50%; draft pick back ten places at or above the second surcharge threshold",
+    confidence="high",
+    quality_flags=["2026_threshold_conflict_resolved_244"],
+    missing_reason=None,
+    notes="Resolves 242 vs 244: Art. XXIII(B)(2) says $244M for 2026. Chart in (B)(4)(b); 2017-21 payer years count toward status (B)(3)(b).",
+)
+_prim(
+    "R-2022-QO",
+    "2022",
+    "Art. XX(B)(3)-(4): 'has never previously received a Qualifying Offer'",
+    provision="Qualifying offer terms identical to the 2017-21 text: continuous reserve since Opening Day, once per career, tiered pick compensation",
+    confidence="high",
+    missing_reason=None,
+)
+_prim(
+    "R-2022-PLAYOFF12",
+    "2022",
+    "Art. V: 'twelve Clubs shall qualify for Post-Season play'",
+    confidence="high",
+)
+_prim(
+    "R-2022-PREARB",
+    "2022",
+    "Art. XV(D)(2): 'shall be $50 million'; Art. VI(A)(1): minimum $700,000 in 2022, $780,000 in 2026",
+    provision="Pre-arbitration performance bonus pool $50M a year; minimum salary $700,000 (2022) rising $20,000 a year to $780,000 (2026)",
+    confidence="high",
+)
+_prim(
+    "R-2022-PPI",
+    "2022",
+    "Art. XX(B)(4)(b): 'after any Prospect Promotion Incentive Selections'",
+    provision="Prospect Promotion Incentive draft selections exist and sit at the end of the first round",
+    notes="Existence and draft position only; the earning rules are outside the agreement text read.",
+)
+_prim(
+    "R-UNCH-6YR-FA",
+    "2022",
+    "Art. XX(B)(1): 'Player with 6 or more years of Major League service'",
+    provision="Free agency at six years of service, same text in the 2002-06 through 2022-26 agreements",
+    confidence="high",
+    notes="Verified 2002-2026. Earlier years not read (1970, 1976 and 1990-93 are scans).",
+)
+_prim(
+    "R-UNCH-10-5",
+    "2022",
+    "Art. XIX(A)(1): 'ten or more years of Major League service, the last five'",
+    provision="Consent right for 10 years of service with 5 on one club; Art. XIX(A)(2) adds consent for assignment to a Minor League club at 5 or more years",
+    confidence="high",
+    notes="Same text in 2002-06 through 2022-26. 1973 introduction not verified.",
+)
+_prim(
+    "R-UNCH-ARB3",
+    "2022",
+    "Art. VI(E)(1)(a)-(b): 'three or more years of Major League service'",
+    provision="Arbitration at three years of service; Super Two admits the top 22% (17% in 2002-11) of the two-to-three year class with 86 days the prior season; 172 days make a service year (Art. XXI(A)(1))",
+    confidence="high",
+    notes="Super Two share moved from 17% (2002-06, 2007-11) to 22% (2012-16 on).",
+)
+_prim(
+    "R-2026-EXPIRY",
+    "2022",
+    "Art. XXVI: 'shall terminate on December 1, 2026 at 11:59 P.M.'",
+    effective_date="2026-12-01",
+    confidence="high",
+    provision="Agreement terminates Dec 1 2026 at 11:59 PM Eastern",
+    mechanism="Ends the tax schedule after 2026.",
+)
+_row(
+    "R-2012-SUPER2",
+    "2012-2016 Basic Agreement",
+    "Super Two cutoff raised from the top 17% to the top 22% of the class",
+    "cba_provision",
+    "2011-12-12",
+    "2011-11-22",
+    src="",
+    loc="",
+    status=REC,
+    group="players with 2-3 years of service",
+    mech="More 2-3 year players reach arbitration a year early, so control years cost more.",
+    direction="control years cost more for clubs holding 2-3 year players",
+    conf="high",
+    testable=True,
+    season=2012,
+    transition="first arbitration class: after the 2012 season",
+)
+_prim(
+    "R-2012-SUPER2",
+    "2012",
+    "Art. VI(E)(1)(b): 'ranks in the top 22% (rounded to the nearest whole number)'; 2007-11 text: top seventeen percent",
+    missing_reason=None,
+)
+_row(
+    "R-2022-CBT-ALLOC",
+    "2022-2026 Basic Agreement",
+    "Tax payroll allocation in a trade: by days, with a capped cash credit",
+    "cba_provision",
+    "2022-03-10",
+    "2022-03-10",
+    src="",
+    loc="",
+    status=REC,
+    group="clubs trading players or cash",
+    mech="Salary moves to the assignee the day after the assignment; salary-defraying cash is added to the payor and subtracted from the payee, capped at the acquired salaries.",
+    direction="buyer's tax payroll rises by the days-remaining share of AAV less received cash",
+    conf="high",
+    testable=True,
+    season=2022,
+    transition="a post-deadline cash payment not tied to salary lands in the next Contract Year",
+    signed="2022-03-10",
+)
+_prim(
+    "R-2022-CBT-ALLOC",
+    "2022",
+    "Art. XXIII(C)(2)(b): 'allocated to the assignee Club on the following day'",
+    missing_reason=None,
+    notes="Assignor net overcharge/undercharge true-up and assignee AAV recalculation are in the text but not modeled in economics.py.",
+)
+_note(
+    "R-2022-DRAFT-LOTTERY",
+    "Searched the 2022-26 agreement text: no 'lottery' string; the rule is outside the agreement text read.",
+)
+_note("R-2022-UDH", "Searched the 2022-26 agreement text: the designated hitter rule is not in it.")
+_note(
+    "R-2022-ROSTER",
+    "Searched the 2022-26 agreement text: no roster-size, pitcher-limit or trade-deadline date; those sit in the Major League Rules.",
+)
+_note(
+    "R-2023-RULES",
+    "Searched the 2022-26 agreement text: no Joint Competition Committee clause found.",
+)
+_note(
+    "R-2021-LOCKOUT",
+    "The 2022-26 agreement text has no freeze or lockout clause, so the 40-man freeze scope stays unverified.",
+)
+for _rid in ("R-1970-BA", "R-1973-ARB", "R-1976-BA", "R-1976-LOCKOUT", "R-1980-BA", "R-1990-BA"):
+    _note(_rid, "1970, 1976 and 1990-93 agreement PDFs are scans with no text layer; not read.")
+_r = {x["rule_id"]: x for x in ROWS}["R-ABSENT-PRIMARY"]
+_r.update(
+    provision="Primary text read for 1997-2001 through 2022-26; scanned 1970, 1976 and 1990-93 agreements not read",
+    mechanism="Rows touching those scans, pre-1997 rules, court and arbitration decisions and league rules stay secondary or recalled.",
+    source_loc="B/text/*.txt via pdftotext -layout; scans have no text layer",
+    missing_reason="OCR the three scans to verify pre-1997 rows",
 )
 
 

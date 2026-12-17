@@ -6,7 +6,7 @@ Arithmetic is worked in the comments so a reader can recompute without the code.
 from __future__ import annotations
 
 from savage_trade_evaluator.rules import timeline
-from savage_trade_evaluator.rules.cbt import UNVERIFIED, cbt_tax, incremental_cbt
+from savage_trade_evaluator.rules.cbt import cbt_tax, incremental_cbt
 from savage_trade_evaluator.rules.economics import (
     Alternative,
     CashLeg,
@@ -15,7 +15,7 @@ from savage_trade_evaluator.rules.economics import (
     Move,
     economics,
 )
-from savage_trade_evaluator.rules.rights import project_rights, rental_paths
+from savage_trade_evaluator.rules.rights import project_rights, qo_pick_compensation, rental_paths
 from savage_trade_evaluator.rules.transactions import Consent, check_transaction
 
 M = 1_000_000
@@ -26,11 +26,12 @@ NOW = "2026-07-30"
 
 
 def test_first_year_payer_242_to_248():
-    # 2026 threshold 244. 242 is under: tax 0. 248 is 4M over at 20%: 0.8M.
+    # 2026 threshold 244 (Art. XXIII(B)(2), verified; an earlier note said 242). 242: tax 0.
+    # 248 is 4M over at 20%: 0.8M.
     c = incremental_cbt(242 * M, 248 * M, season=2026, as_of=NOW, prior_consecutive=0)
     assert (c.before.tax_usd, c.after.tax_usd, c.incremental_tax_usd) == (0, 800_000, 800_000)
     assert c.after.consecutive_status_after == 1
-    assert UNVERIFIED in c.flags
+    assert c.flags == ()
 
 
 def test_third_consecutive_payer_246_to_252():
@@ -73,14 +74,56 @@ def test_surcharge_bands_by_hand():
     assert cbt_tax(274 * M, season=2026, as_of=NOW, prior_consecutive=0).tax_usd == 7_200_000
     # third consecutive, 30M over: 20M at 50% = 10.0M, 10M at 62% = 6.2M -> 16.2M
     assert cbt_tax(274 * M, season=2026, as_of=NOW, prior_consecutive=2).tax_usd == 16_200_000
-    # first-time, 50M over: 4.0M + 20M at 32% = 6.4M + 10M at 20+42.5 = 62.5% = 6.25M ->
-    # 16.65M, draft penalty, composition flagged
+    # first-time, 50M over: 4.0M + 20M at 32% = 6.4M + 10M at 20+42.5 = 62.5% = 6.25M -> 16.65M,
+    # and a draft penalty because 50M is past the second surcharge line (+40M)
     o = cbt_tax(294 * M, season=2026, as_of=NOW, prior_consecutive=0)
+    assert o.tax_usd == 16_650_000 and o.draft_consequence
+    # third band, third-time payer, 70M over: 20M at 50% = 10.0M, 20M at 62% = 12.4M, 20M at
+    # 95% = 19.0M, 10M at 110% = 11.0M -> 52.4M (cumulative chart in Art. XXIII(B)(4)(b))
+    assert cbt_tax(314 * M, season=2026, as_of=NOW, prior_consecutive=2).tax_usd == 52_400_000
+
+
+def test_draft_penalty_starts_at_the_second_surcharge_line():
+    # Art. XXIII(B)(4)(c): "at or above" the second surcharge threshold, 244 + 40 = 284M.
+    at = cbt_tax(284 * M, season=2026, as_of=NOW, prior_consecutive=0)
+    assert at.draft_consequence and at.tax_usd == 10_400_000  # 4.0M + 20M at 32% = 6.4M
     assert (
-        o.tax_usd == 16_650_000
-        and o.draft_consequence
-        and "surcharge_band_composition_unverified" in o.flags
+        cbt_tax(284 * M - 1, season=2026, as_of=NOW, prior_consecutive=0).draft_consequence is None
     )
+    # Not in 2017: the 2017-21 text starts the penalty in the 2018 Contract Year.
+    assert (
+        cbt_tax(240 * M, season=2017, as_of="2017-07-31", prior_consecutive=0).draft_consequence
+        is None
+    )
+    assert cbt_tax(237 * M, season=2018, as_of="2018-07-31", prior_consecutive=0).draft_consequence
+
+
+def test_2012_and_2013_rate_ladders_differ():
+    # 188M is 10M over the 178M threshold in both years (Art. XXIII(B)(2)).
+    # 2012: first 20% -> 2.0M; fourth 42.5% -> 4.25M.
+    # 2013: first 17.5% -> 1.75M; fourth 50% -> 5.0M.
+    t12 = cbt_tax(188 * M, season=2012, as_of="2012-07-31", prior_consecutive=0)
+    t13 = cbt_tax(188 * M, season=2013, as_of="2013-07-31", prior_consecutive=0)
+    assert (t12.tax_usd, t13.tax_usd) == (2_000_000, 1_750_000)
+    assert (
+        cbt_tax(188 * M, season=2012, as_of="2012-07-31", prior_consecutive=3).tax_usd == 4_250_000
+    )
+    assert (
+        cbt_tax(188 * M, season=2013, as_of="2013-07-31", prior_consecutive=3).tax_usd == 5_000_000
+    )
+    assert not t13.flags
+
+
+def test_2017_phase_in_takes_the_lesser_of_new_and_the_average():
+    # Art. XXIII(B)(5). First-time payer. 210M: new = 15M at 20% = 3.0M; old (189M line, 17.5%) =
+    # 21M x 17.5% = 3.675M; average 3.3375M is higher, so the new 3.0M stands.
+    a = cbt_tax(210 * M, season=2017, as_of="2017-07-31", prior_consecutive=0)
+    assert a.tax_usd == 3_000_000 and "phase_in_2017_applied" not in a.flags
+    # 240M: new = 4.0M + 6.4M + 5M at 62.5% (3.125M) = 13.525M; old = 51M x 17.5% = 8.925M;
+    # average 11.225M is lower, so it applies.
+    b = cbt_tax(240 * M, season=2017, as_of="2017-07-31", prior_consecutive=0)
+    assert b.tax_usd == 11_225_000 and "phase_in_2017_applied" in b.flags
+    assert cbt_tax(240 * M, season=2018, as_of="2018-07-31", prior_consecutive=1).flags == ()
 
 
 def test_payroll_at_threshold_is_not_a_payer():
@@ -103,11 +146,11 @@ def test_no_schedule_means_unknown_not_zero():
     assert o.incremental_tax_usd is None and "no schedule" in (o.missing_reason or "")
 
 
-def test_recalled_threshold_is_flagged():
-    assert (
-        "threshold_recalled_not_in_fetched_text"
-        in cbt_tax(200 * M, season=2013, as_of="2013-07-31", prior_consecutive=0).flags
-    )
+def test_2007_to_2011_is_unknown_not_a_guess():
+    # The 2007-11 ladder steps down one level per year under the line, which a consecutive count
+    # cannot express, so no schedule is encoded.
+    o = incremental_cbt(170 * M, 180 * M, season=2009, as_of="2009-07-31", prior_consecutive=1)
+    assert o.incremental_tax_usd is None and "no schedule" in (o.missing_reason or "")
 
 
 # ---- timeline ----------------------------------------------------------------
@@ -116,7 +159,7 @@ def test_recalled_threshold_is_flagged():
 def test_timeline_integrity():
     rows = timeline.rows()
     ids = [r["rule_id"] for r in rows]
-    assert len(ids) == len(set(ids)) >= 45
+    assert len(ids) == len(set(ids)) >= 55
     need = {
         "rule_id",
         "agreement",
@@ -141,8 +184,18 @@ def test_timeline_integrity():
     }
     assert all(need <= set(r) for r in rows)
     assert all(
-        r["evidence_status"] in {"secondary_fetched", "recalled_unverified", "absent"} for r in rows
+        r["evidence_status"]
+        in {"primary_verified", "secondary_fetched", "recalled_unverified", "absent"}
+        for r in rows
     )
+    for r in rows:
+        verified = r["evidence_status"] == "primary_verified"
+        assert (
+            verified == ("primary_text_not_read" not in r["quality_flags"])
+            or r["rule_id"] == "R-ABSENT-PRIMARY"
+        )
+        if verified:
+            assert "Art." in r["source_loc"] or "preamble" in r["source_loc"]
     cats = {r["category"] for r in rows}
     assert {
         "cba_provision",
@@ -296,8 +349,19 @@ def test_super_two_stays_uncertain_without_a_cutoff():
         "contract_end_season": 2028,
     }  # ends at 400, between 344 and 516
     assert project_rights(**kw).arb_status == "super_two_unknown"
-    assert project_rights(**kw, super_two_cutoff_days=380).arb_status == "eligible"
-    assert project_rights(**kw, super_two_cutoff_days=420).arb_status == "not_eligible"
+    # Art. VI(E)(1): the class cutoff counts only for a player with 86+ days this season.
+    cut = {"super_two_cutoff_days": 380, "days_this_season": 100}
+    assert project_rights(**kw, **cut).arb_status == "eligible"
+    assert project_rights(**kw, super_two_cutoff_days=420, days_this_season=100).arb_status == (
+        "not_eligible"
+    )
+    assert project_rights(**kw, super_two_cutoff_days=380, days_this_season=85).arb_status == (
+        "not_eligible"
+    )
+    assert project_rights(**kw, super_two_cutoff_days=380, days_this_season=86).arb_status == (
+        "eligible"
+    )
+    assert project_rights(**kw, super_two_cutoff_days=380).arb_status == "super_two_unknown"
     assert (
         project_rights(
             service_days_now=300, days_remaining=0, season=2026, contract_end_season=2026
@@ -311,6 +375,7 @@ def test_rental_with_and_without_prior_qualifying_offer():
     assert fresh["seller_keeps"]["qo"].eligible is True
     assert fresh["buyer_acquires"]["qo"].eligible is False
     assert any("during the season" in r for r in fresh["buyer_acquires"]["qo"].reasons)
+    # club status not supplied: the pick is unknown, with a reason
     assert (
         fresh["seller_keeps"]["qo"].pick_compensation is None
         and fresh["seller_keeps"]["qo"].missing_reason
@@ -322,6 +387,45 @@ def test_rental_with_and_without_prior_qualifying_offer():
     )
     assert rental_paths(as_of=NOW, prior_qo=None)["seller_keeps"]["qo"].eligible is None
     assert rental_paths(as_of="2011-07-31", prior_qo=False)["seller_keeps"]["qo"].eligible is False
+
+
+def test_once_per_career_limit_starts_with_the_2017_agreement():
+    # 2013: no such clause in the 2012-16 text, so a prior offer does not bar a new one, and the
+    # pick is the single untiered Special Draft Choice.
+    q13 = rental_paths(as_of="2013-07-31", prior_qo=True)["seller_keeps"]["qo"]
+    assert q13.eligible is True and "last first-round" in (q13.pick_compensation or "")
+    assert rental_paths(as_of="2013-07-31", prior_qo=None)["seller_keeps"]["qo"].eligible is True
+    # 2017 on: "never previously received" bars the repeat.
+    assert rental_paths(as_of="2017-07-31", prior_qo=True)["seller_keeps"]["qo"].eligible is False
+
+
+def test_qo_pick_tiers_by_former_club_status():
+    kw = {"as_of": NOW}
+    # Art. XX(B)(4)(b): default after Competitive Balance Round B.
+    default = qo_pick_compensation(
+        **kw, revenue_sharing_payee=False, cbt_payor=False, total_guarantee_usd=80 * M
+    )
+    assert default == ("special pick after Competitive Balance Round B", None)
+    # revenue-sharing payee: after round one only at a $50M guarantee or more
+    hi = qo_pick_compensation(
+        **kw, revenue_sharing_payee=True, cbt_payor=False, total_guarantee_usd=50 * M
+    )
+    lo = qo_pick_compensation(
+        **kw, revenue_sharing_payee=True, cbt_payor=False, total_guarantee_usd=50 * M - 1
+    )
+    assert hi[0] == "special pick after the first round"
+    assert lo[0] == "special pick after Competitive Balance Round B"
+    # a CBT payor drops to after round four, whatever its revenue-sharing status
+    for rs in (True, False):
+        pick = qo_pick_compensation(
+            **kw, revenue_sharing_payee=rs, cbt_payor=True, total_guarantee_usd=80 * M
+        )
+        assert pick[0] == "special pick after the fourth round"
+    # payee with no contract size yet: unknown with a reason, never a guess
+    unk = qo_pick_compensation(
+        **kw, revenue_sharing_payee=True, cbt_payor=False, total_guarantee_usd=None
+    )
+    assert unk[0] is None and unk[1]
 
 
 # ---- economics ---------------------------------------------------------------
@@ -351,10 +455,11 @@ def _by_club(recs):
 def test_economics_both_clubs_by_hand():
     # 40% of the season left, 5M of 20M retained. Buyer pays (20-5)*0.4 = 6.0M; seller saves
     # the same 6.0M.
-    # Tax payroll prorated, seller keeps its retained 25% share of AAV: buyer +20*0.4*0.75 =
-    # 6.0M -> 242+6 = 248, 0.8M tax, first year.
-    # Seller 250 - 6 = 244: at the threshold, no tax; before it was 6M over at 50% (third
-    # year) = 3.0M, so incremental -3.0M.
+    # Tax payroll, Art. XXIII(C)(2)(b): salary follows the player by days. Buyer takes AAV x 0.4 =
+    # 8.0M, and the seller's retained cash (5M x 0.4 = 2.0M) is a payment that the buyer
+    # subtracts: +8.0 - 2.0 = +6.0M -> 242+6 = 248, 0.8M tax, first year. Seller: -8.0M + 2.0M
+    # paid = -6.0M -> 244, at the threshold, no tax; before it was 6M over at 50% (third year)
+    # = 3.0M, so incremental -3.0M.
     r = _by_club(
         economics(
             _rental_deal(),
@@ -363,8 +468,6 @@ def test_economics_both_clubs_by_hand():
             deal_season=2026,
             as_of=NOW,
             fraction_remaining=0.4,
-            tax_basis="prorated",
-            cbt_treatment="sender_keeps_retained_share",
         )
     )
     assert r[20]["cash_delta_usd"] == 6 * M and r[20]["cash_usd"] == 156 * M
@@ -374,44 +477,7 @@ def test_economics_both_clubs_by_hand():
     assert r[10]["cbt_consecutive_status_after"] == 0 and not r[10]["reset_prevented"]
     assert r[20]["rights_remaining"]["gained"][0]["control_through"] == 2026
     assert r[10]["rights_remaining"]["lost"][0]["player_id"] == 99
-    assert (
-        r[20]["rule_version"] == "B-rules-v0"
-        and "rate_schedule_unverified_primary" in r[20]["flags"]
-    )
-
-
-def test_full_aav_basis_changes_the_tax():
-    # Full AAV share 0.75*20 = 15M: buyer 257M, 13M over at 20% = 2.6M.
-    r = _by_club(
-        economics(
-            _rental_deal(),
-            _clubs(),
-            event_id=None,
-            deal_season=2026,
-            as_of=NOW,
-            fraction_remaining=0.4,
-            tax_basis="full_aav",
-            cbt_treatment="sender_keeps_retained_share",
-        )
-    )
-    assert r[20]["incremental_tax_usd"] == 2_600_000
-
-
-def test_unresolved_cbt_treatment_is_unknown_not_zero():
-    r = _by_club(
-        economics(
-            _rental_deal(),
-            _clubs(),
-            event_id=None,
-            deal_season=2026,
-            as_of=NOW,
-            fraction_remaining=0.4,
-            tax_basis="prorated",
-            cbt_treatment=None,
-        )
-    )
-    assert r[20]["tax_payroll_usd"] is None and r[20]["incremental_tax_usd"] is None
-    assert "unresolved" in r[20]["missing_reason"] and r[20]["cash_delta_usd"] == 6 * M
+    assert r[20]["rule_version"] == "B-rules-v0" and r[20]["flags"] == []
 
 
 def test_missing_baseline_is_unknown_not_zero():
@@ -423,8 +489,6 @@ def test_missing_baseline_is_unknown_not_zero():
         deal_season=2026,
         as_of=NOW,
         fraction_remaining=0.4,
-        tax_basis="prorated",
-        cbt_treatment=None,
     )
     assert (
         r[0]["cash_usd"] is None
@@ -433,20 +497,58 @@ def test_missing_baseline_is_unknown_not_zero():
     )
 
 
-def test_cash_leg_moves_outlay_only():
-    # The payer's outlay rises by the cash; the receiver's falls by it. Tax payroll does not move.
+def test_cash_credit_to_the_receiver_is_capped_at_acquired_salary():
+    # Art. XXIII(C)(2)(b): the payor adds cash to its payroll; the payee subtracts it, but not
+    # below zero against the salaries it took on. A 20M player moves at the start (fraction 1.0).
+    # Cash 12M: buyer +20 - 12 = +8M; seller -20 + 12 = -8M.
+    # Cash 25M: buyer +20 - min(25, 20) = 0; seller -20 + 25 = +5M.
+    deal = _rental_deal(0)
+
+    def tax_deltas(cash: int) -> tuple[int, int]:
+        alt = Alternative(
+            "cash-capped", moves=deal.moves, cash_legs=(CashLeg(10, 20, {2026: cash}),)
+        )
+        r = _by_club(
+            economics(
+                alt, _clubs(), event_id=None, deal_season=2026, as_of=NOW, fraction_remaining=1.0
+            )
+        )
+        return r[20]["tax_payroll_delta_usd"], r[10]["tax_payroll_delta_usd"]
+
+    assert tax_deltas(12 * M) == (8 * M, -8 * M)
+    assert tax_deltas(25 * M) == (0, 5 * M)
+
+
+def test_cash_without_a_player_adds_to_the_payor_only():
+    # No salary acquired, so the receiver's credit is capped at 0; the payor adds 3M:
+    # club 10 250 -> 253 at 50% (third year): 6M over = 3.0M, 9M over = 4.5M, increment 1.5M.
     alt = Alternative("cash", cash_legs=(CashLeg(10, 20, {2026: 3 * M}),))
     r = _by_club(
-        economics(
-            alt,
-            _clubs(),
-            event_id=None,
-            deal_season=2026,
-            as_of=NOW,
-            fraction_remaining=1.0,
-            tax_basis="prorated",
-            cbt_treatment="follows_player",
-        )
+        economics(alt, _clubs(), event_id=None, deal_season=2026, as_of=NOW, fraction_remaining=1.0)
     )
     assert (r[20]["cash_delta_usd"], r[10]["cash_delta_usd"]) == (-3 * M, 3 * M)
     assert r[20]["tax_payroll_delta_usd"] == 0
+    assert (r[10]["tax_payroll_delta_usd"], r[10]["incremental_tax_usd"]) == (3 * M, 1_500_000)
+
+
+def test_multi_year_deal_flags_what_is_not_modeled():
+    # AAV recalculation for the assignee and the assignor's net over/undercharge true-up are in
+    # the text but not modeled. Supplied post-assignment AAV 18M x 0.5 = +9.0M for the buyer.
+    c = Contract(
+        7,
+        {2026: 20 * M, 2027: 20 * M},
+        aav_usd=20 * M,
+        end_season=2027,
+        aav_after_assignment_usd=18 * M,
+    )
+    alt = Alternative("two-year", moves=(Move(c, from_club=10, to_club=20),))
+    r = _by_club(
+        e
+        for e in economics(
+            alt, _clubs(), event_id=None, deal_season=2026, as_of=NOW, fraction_remaining=0.5
+        )
+        if e["season"] == 2026
+    )
+    assert r[20]["tax_payroll_delta_usd"] == 9 * M
+    assert "net_over_undercharge_not_modeled" in r[20]["flags"]
+    assert "assignee_aav_recalculation_not_modeled" not in r[20]["flags"]
