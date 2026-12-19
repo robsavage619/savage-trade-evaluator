@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from savage_trade_evaluator.modeling.ti_price import TRADE_DEADLINES
+
 
 @dataclass(frozen=True)
 class Club:
@@ -48,9 +50,8 @@ class Case:
     aav_note: str | None = None
 
 
-# Non-waiver trade deadline by season. 2018: last deals in the snapshot are dated 07-31.
-# 2024: last 40-man deals in the snapshot are dated 07-30 (the deadline was 6 p.m. ET).
-DEADLINES = {2018: "2018-07-31", 2024: "2024-07-30"}
+# Non-waiver trade deadline by season, one source shared with C's deadline_gap_days.
+DEADLINES = {y: TRADE_DEADLINES[y] for y in (2018, 2024)}
 
 
 TOR = Club(141, "TOR")

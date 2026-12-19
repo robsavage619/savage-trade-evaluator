@@ -192,3 +192,15 @@ def test_crps_rows_matches_the_tested_scalar_and_brier() -> None:
     assert ti_eval.brier(np.array([1.0, 0.0]), np.array([1, 0])) == 0.0
     m, lo, hi = ti_eval.cluster_bootstrap_mean(np.arange(10.0), np.repeat(np.arange(5), 2), 200)
     assert lo <= m <= hi
+
+
+def test_deadline_gap_uses_the_seasons_dated_deadline() -> None:
+    d24, fb24 = ti_price.deadline_for(2024)
+    assert (d24, fb24) == (pd.Timestamp("2024-07-30"), False)
+    assert ti_price.deadline_gap_days(pd.Timestamp("2024-07-30"), d24) == 0
+    assert ti_price.deadline_for(2020)[0] == pd.Timestamp("2020-08-31")
+    assert ti_price.deadline_for(2016)[0] == pd.Timestamp("2016-08-01")
+
+
+def test_deadline_outside_the_mapping_falls_back_to_july_31_and_is_flagged() -> None:
+    assert ti_price.deadline_for(1999) == (pd.Timestamp("1999-07-31"), True)

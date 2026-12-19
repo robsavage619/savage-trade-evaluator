@@ -424,7 +424,7 @@ def coverage_before_cutoff(
         "baseline": None if not hit["baseline"] else round(float(np.mean(hit["baseline"])), 3),
         "baseline_n": len(hit["baseline"]),
         "full_sample_reference": (
-            "rental targets 2014-2025 (later than most cutoffs; context, not an input): kNN 0.68, "
+            "rental targets 2014-2025 (later than most cutoffs; context, not an input): kNN 0.67, "
             "rental median 0.78, rental-pitcher median 0.77 (agent 3 price_audit.json)"
         ),
     }

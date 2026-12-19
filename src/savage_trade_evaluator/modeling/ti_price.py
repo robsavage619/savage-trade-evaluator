@@ -15,6 +15,7 @@ target. Every comparable, its distance and every exclusion is returned.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import cast
 
 import numpy as np
 import pandas as pd
@@ -34,9 +35,39 @@ def epoch_of(season: int) -> str:
     return "pre-2012" if season < 2012 else "post-2026"
 
 
-def deadline_gap_days(date: pd.Timestamp) -> int:
-    """Days from July 31 of the deal's year (negative before, positive after)."""
-    return int((date - pd.Timestamp(year=date.year, month=7, day=31)).days)
+# Non-waiver trade deadline by season: the July-September day with the most trades in the
+# snapshot's transactions table (type TR), which matches the announced deadlines (2016 Aug 1,
+# 2020 Aug 31, 2021 Jul 30, 2022 Aug 2, 2023 Aug 1, 2024 Jul 30).
+TRADE_DEADLINES = {
+    2010: "2010-07-31",
+    2011: "2011-07-31",
+    2012: "2012-07-31",
+    2013: "2013-07-31",
+    2014: "2014-07-31",
+    2015: "2015-07-31",
+    2016: "2016-08-01",
+    2017: "2017-07-31",
+    2018: "2018-07-31",
+    2019: "2019-07-31",
+    2020: "2020-08-31",
+    2021: "2021-07-30",
+    2022: "2022-08-02",
+    2023: "2023-08-01",
+    2024: "2024-07-30",
+    2025: "2025-07-31",
+}
+
+
+def deadline_for(season: int) -> tuple[pd.Timestamp, bool]:
+    """The season's trade deadline and whether it is the July 31 fallback (no dated entry)."""
+    d = TRADE_DEADLINES.get(season)
+    when = pd.Timestamp(f"{season}-07-31" if d is None else d)
+    return cast(pd.Timestamp, when), d is None
+
+
+def deadline_gap_days(date: pd.Timestamp, deadline: pd.Timestamp) -> int:
+    """Days from the season's trade deadline (negative before, positive after)."""
+    return int((date - deadline).days)
 
 
 def tier_bucket(fv: float) -> str:
