@@ -62,7 +62,7 @@ def test_ceiling_break_even_weights() -> None:
 
 # --- replay fixes, run ti-20261216-1 agent 3 audit (AUDIT.md items 4, 7, 16, 18, 23, 24) ---
 
-from savage_trade_evaluator.replay.cases import ARCHER, PEREZ  # noqa: E402
+from savage_trade_evaluator.replay.cases import ANDRIESE, ARCHER, PEREZ  # noqa: E402
 
 
 def _alloc(now_runs: float, cheap_runs: float, name: str) -> dict:
@@ -138,7 +138,6 @@ def test_injured_list_long_stint_counts_as_open_but_flagged() -> None:
 
 
 def test_arbitration_control_is_counted_not_zero() -> None:
-    from savage_trade_evaluator.replay.cases import ANDRIESE
 
     seasons = run.control_seasons(ANDRIESE, control_through=2021)
     assert seasons == {"guaranteed": 0, "controlled_not_guaranteed": 3}
@@ -161,3 +160,40 @@ def test_tax_headroom_break_even_is_the_added_tax_payroll() -> None:
     e = run.econ_block(HAPP, ("2018-03-29", "2018-09-30"), {641856: 545_000, 592273: 621_900})
     assert e["tax_headroom_break_even_usd"] == 3_844_003
     assert e["cbt_threshold_usd"] == 197_000_000
+
+
+def test_zero_innings_control_is_degenerate_and_its_rights_are_unknown_not_zero() -> None:
+    fut = {
+        "per_season": [{"scenario": s, "runs_saved": 0.0} for s in ("low", "mid", "high")],
+        "seasons_guaranteed": 0,
+        "seasons_controlled": 3,
+    }
+    a = _alloc(0.0, 0.8, ANDRIESE.player_name)
+    for s in a["target_scenarios"].values():
+        s["innings"][ANDRIESE.player_name] = 0.0
+    price = {"p10": 0.2, "p50": 1.0, "p90": 3.0}
+    c = run.ceiling_block(ANDRIESE, a, fut, price)
+    assert c["ceiling_surrendered_rights_war_h2_at_weight_1"] is None
+    assert c["by_workload"]["mid"]["wins_future_controlled_not_guaranteed"] is None
+    u = run.control_usability(ANDRIESE, ledger_status="complete", innings_mid=0.0)
+    assert u["usable_as_control"] is False
+    assert any("0 innings" in r for r in u["reasons"])
+
+
+def test_partial_ledger_is_not_a_control_and_rentals_are_not_controls() -> None:
+    u = run.control_usability(ARCHER, ledger_status="partial", innings_mid=64.0)
+    assert u["usable_as_control"] is False
+    assert any("partial" in r for r in u["reasons"])
+    assert run.control_usability(HAPP, ledger_status="complete", innings_mid=69.0) == {
+        "usable_as_control": None,
+        "reasons": ["not a control case"],
+    }
+
+
+def test_unresolved_aav_reports_the_alternative_tax_headroom() -> None:
+    sal = {607192: 558_000, 640457: 545_000}
+    e = run.econ_block(ARCHER, ("2018-03-29", "2018-09-30"), sal)
+    assert ARCHER.aav_alt_usd == 4_250_000
+    gap = e["tax_headroom_break_even_at_alt_aav_usd"] - e["tax_headroom_break_even_usd"]
+    assert gap == round((4_250_000 - ARCHER.aav_usd) * 61 / 186)
+    assert e["aav_status"] == "unresolved"

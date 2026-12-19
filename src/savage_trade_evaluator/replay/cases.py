@@ -44,6 +44,8 @@ class Case:
     joined_seller: str | None = None  # date the seller acquired him (10-and-5 club years)
     no_trade_record: str | None = None  # "granted", "denied" or None when there is no evidence
     option_seasons: tuple[int, ...] = ()  # club or mutual option seasons, terms unknown
+    aav_alt_usd: int | None = None
+    aav_note: str | None = None
 
 
 # Non-waiver trade deadline by season. 2018: last deals in the snapshot are dated 07-31.
@@ -119,6 +121,13 @@ ARCHER = Case(
     ),
     deadline=DEADLINES[2018],
     option_seasons=(2020, 2021),
+    aav_alt_usd=4_250_000,
+    aav_note=(
+        "unresolved: spotrac_player_contracts rows for 2014-19 sum to $23,749,998 (salary plus "
+        "a $166,666 yearly bonus proration), mean $3,958,333. A $25.5M guarantee over six years "
+        "($4.25M) would include about $1.75M the snapshot does not carry (likely a 2020 option "
+        "buyout); spotrac_contract_terms and bref_contract_* hold no Archer rows to settle it"
+    ),
 )
 
 ANDRIESE = Case(
