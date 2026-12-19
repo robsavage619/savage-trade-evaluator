@@ -172,6 +172,11 @@ def main() -> None:
                 "economics": run.econ_block(case, D.league_calendar(conn, season), sal),
                 "contract_notes": list(case.contract_notes),
                 "ceiling": run.ceiling_block(case, alloc, fut, decision_price),
+                "control_usability": run.control_usability(
+                    case,
+                    ledger_status=led["status"],
+                    innings_mid=alloc["target_scenarios"]["mid"]["innings"][case.player_name],
+                ),
                 "ceiling_knn_sensitivity": run.ceiling_block(case, alloc, fut, price),
                 "retrospective": {
                     "status": "subsequent production, never an input",

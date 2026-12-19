@@ -572,6 +572,21 @@ def transaction_verdict(
     return {"status": v.status, "reasons": list(v.reasons)}
 
 
+def control_usability(case: Case, *, ledger_status: str, innings_mid: float) -> dict[str, Any]:
+    """Whether a control case can be cited as a calibration control, and why not."""
+    if case.role != "control":
+        return {"usable_as_control": None, "reasons": ["not a control case"]}
+    reasons = []
+    if ledger_status != "complete":
+        reasons.append(f"ledger status {ledger_status}: the package is not fully identified")
+    if innings_mid == 0:
+        reasons.append(
+            "degenerate: the allocator gives the target 0 innings, so the ceiling and later "
+            "rights are unknown, not zero"
+        )
+    return {"usable_as_control": not reasons, "reasons": reasons}
+
+
 def decision_price(price: dict[str, Any]) -> dict[str, Any]:
     """The price the ceiling uses.
 
@@ -716,6 +731,11 @@ def econ_block(
     ]
     buyer_now = next(r for r in recs if r["club"] == case.buyer.mlb_id and r["season"] == season)
     threshold = cbt.cbt_tax(0, season=season, as_of=case.deal_date, prior_consecutive=0)
+    alt = (
+        None
+        if case.aav_alt_usd is None
+        else buyer_now["tax_payroll_delta_usd"] + round((case.aav_alt_usd - case.aav_usd) * frac)
+    )
     return {
         "pay_calendar": list(calendar),
         "fraction_of_season_remaining": round(frac, 4),
@@ -732,6 +752,10 @@ def econ_block(
         "carried_cbt_status": "unknown",
         "cbt_threshold_usd": threshold.threshold_usd,
         "tax_headroom_break_even_usd": buyer_now["tax_payroll_delta_usd"],
+        "aav_status": "unresolved" if case.aav_note else "resolved",
+        "aav_note": case.aav_note,
+        "aav_alt_usd": case.aav_alt_usd,
+        "tax_headroom_break_even_at_alt_aav_usd": alt,
         "tax_headroom_note": (
             "room under the threshold at which the deal adds no tax this season; below it, tax "
             "on the overage at the carried rate (unknown) and a possible lost reset next season"
@@ -814,6 +838,11 @@ def ceiling_block(
             "wins_future_controlled_not_guaranteed": round(per * n_c / staff.RUNS_PER_WIN, 3),
         }
     mid = unit["mid"]["wins_now"]
+    degenerate = unit["mid"]["innings_now"] == 0
+    if degenerate:
+        for u in unit.values():
+            for k in [k for k in u if "future" in k]:
+                u[k] = None
     p, p10 = price.get("p50"), price.get("p10")
     cheap = round(alloc["cheaper_hypothetical"]["runs_saved"] / staff.RUNS_PER_WIN, 3)
     out: dict[str, Any] = {
@@ -821,7 +850,8 @@ def ceiling_block(
         "control_seasons_guaranteed_after_deal_season": n_g,
         "control_seasons_not_guaranteed_after_deal_season": n_c,
         "option_seasons_terms_unknown": fut.get("option_seasons_terms_unknown", []),
-        "ceiling_surrendered_rights_war_h2_at_weight_1": mid,
+        "ceiling_surrendered_rights_war_h2_at_weight_1": None if degenerate else mid,
+        "degenerate_zero_innings": degenerate,
         "price_basis": price.get("basis"),
         "market_p10_p50_p90": [p10, p, price.get("p90")],
         "market_p50_without_closest": price.get("p50_without_closest"),

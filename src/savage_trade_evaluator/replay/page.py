@@ -27,6 +27,30 @@ def _rotation_rows(rows: list[dict[str, Any]]) -> list[str]:
     return out
 
 
+def _span(lo: float, hi: float, nd: int = 1) -> str:
+    if round(lo, nd) == round(hi, nd):
+        return "the same in every workload scenario"
+    return f"{lo:.{nd}f} to {hi:.{nd}f} across workloads"
+
+
+def _band(rec: dict[str, Any]) -> str:
+    """What the ceiling's p10/p50/p90 is: a price only when comparables validate it."""
+    if rec["price"]["status"] != "unpriced":
+        return "price"
+    kind = "class-median" if rec["price"]["target_is_rental"] else "comparable-deal"
+    return f"{kind} reference band, not a price"
+
+
+def _later(x: float | None, y: float | None) -> str:
+    return "unknown" if x is None or y is None else f"{x + y:.2f}"
+
+
+def _room_words(v: float) -> str:
+    if v < 0:
+        return f"{v:+.3f} WAR: no room; the deal already costs {-v:.3f} WAR more than it returns"
+    return f"{v:+.3f} WAR: a second prospect worth up to this still breaks even"
+
+
 def _i(x: int | None) -> str:
     return "unknown" if x is None else str(x)
 
@@ -56,7 +80,13 @@ def _section_staff(rec: dict[str, Any]) -> list[str]:
     )
     bn_from = al["stand_pat"]["innings"].get(bn["name"], 0.0)
     bn_to = sc["mid"]["innings"].get(bn["name"], 0.0)
-    moves = f"; {bn['name']} goes from {bn_from:.1f} to {bn_to:.1f} innings" if bn_from else ""
+    moves = (
+        ""
+        if not bn_from
+        else f"; {bn['name']} stays at {bn_from:.1f} innings"
+        if round(bn_from, 1) == round(bn_to, 1)
+        else f"; {bn['name']} goes from {bn_from:.1f} to {bn_to:.1f} innings"
+    )
     adds_nothing = (
         f"; his forecast {tgt_ra9:.2f} is no better than the fallback, so he adds nothing"
         if tgt_ra9 >= fb
@@ -67,16 +97,17 @@ def _section_staff(rec: dict[str, Any]) -> list[str]:
         f"Buyer record {rec_w}-{rec_l}, {st['games_remaining']} games left. The five pitchers "
         "with the most starts before the cutoff, with an RA9 forecast (3-2-1 weighted prior three "
         f"seasons, shrunk to the league starter mean of {lg_ra9:.2f} "
-        f"by {rec['shrinkage_fit']['k_ip']:.0f} fitted pseudo-innings; the snapshot holds no "
-        f"{st['season']} in-season runs or innings):",
+        f"by {rec['shrinkage_fit']['k_ip']:.0f} fitted pseudo-innings; see the data caveat at "
+        "the top):",
         *_rotation_rows(st["regulars_by_pre_cutoff_starts"]),
         "",
         f"- **Bottleneck:** {bn['name']}, forecast {bn['ra9_forecast']:.2f} RA9 "
         f"({bn['weighted_prior_ip']:.0f} weighted prior innings{thin}), is the weakest forecast. "
         f"The slot has {al['scheduled_slot_innings']:.1f} scheduled innings "
         f"({al['starts_left_in_slot']:.1f} starts).{bn_note}",
-        f"- **{name} takes** {sc['low']['innings'][name]:.1f} to {sc['high']['innings'][name]:.1f} "
-        f"of them (mid {sc['mid']['innings'][name]:.1f}){moves}{adds_nothing}. "
+        f"- **{name} takes** {sc['mid']['innings'][name]:.1f} of them in the mid scenario ("
+        + _span(sc["low"]["innings"][name], sc["high"]["innings"][name])
+        + f"){moves}{adds_nothing}. "
         f"Forecast {tgt_ra9:.2f} RA9.",
     ]
     nxt = st["next_starters_by_pre_cutoff_starts"]
@@ -131,11 +162,10 @@ def _section_staff(rec: dict[str, Any]) -> list[str]:
     mid_runs = ce["by_workload"]["mid"]["runs_now"]
     out += [
         "",
-        f"{st['season']} in-season starts ({bn['name']} has {bn['starts_before_cutoff']} before "
-        f"the cutoff) are excluded from the forecast because the snapshot holds no {st['season']} "
-        "in-season runs or "
-        f"innings. The {mid_runs:.1f} runs saved (mid scenario, this season) are driven by the "
-        f"forecast gap, {name} {tgt_ra9:.2f} against {bn['name']} {bn['ra9_forecast']:.2f}.",
+        f"{bn['name']} has {bn['starts_before_cutoff']} starts before the cutoff (not in the "
+        f"forecast; see the data caveat). The {mid_runs:.1f} runs saved (mid scenario, this "
+        f"season) are driven by the forecast gap, {name} {tgt_ra9:.2f} against "
+        f"{bn['name']} {bn['ra9_forecast']:.2f}.",
         "",
         f"Fallback for uncovered innings is the league starter RA9 {fb:.2f}. That league-average "
         "fallback understates runs saved for the incoming pitcher versus a real "
@@ -157,7 +187,13 @@ def _section_staff(rec: dict[str, Any]) -> list[str]:
             f"to {alt['runs_saved']:.2f}."
         )
     fu = rec["future"]
-    if fu["per_season"]:
+    if fu["per_season"] and ce.get("degenerate_zero_innings"):
+        out.append(
+            f"Later seasons: {fu['seasons_guaranteed']} guaranteed and {fu['seasons_controlled']} "
+            "controlled but not guaranteed; their value is unknown, not zero, because the "
+            "forecast gives him no innings against the league fallback."
+        )
+    elif fu["per_season"]:
         r = fu["per_season"][1]
         out.append(
             f"Later seasons, reported apart from this one: {fu['seasons_guaranteed']} guaranteed "
@@ -225,7 +261,13 @@ def _section_rules(rec: dict[str, Any]) -> list[str]:
         f"**Tax headroom break-even: ${head:,.0f}** of room under the threshold on the "
         f"morning means no tax this season; less means {tail}. "
         + (f"Salary not known for: {', '.join(unknown_sal)}. " if unknown_sal else "")
-        + ec["note"],
+        + ec["note"]
+        + (
+            f". **AAV {ec['aav_note']}.** At ${ec['aav_alt_usd']:,.0f} AAV the tax headroom "
+            f"break-even would be ${ec['tax_headroom_break_even_at_alt_aav_usd']:,.0f}."
+            if ec.get("aav_status") == "unresolved"
+            else ""
+        ),
     ]
 
 
@@ -278,9 +320,9 @@ def _break_even_table(rec: dict[str, Any]) -> list[str]:
     floor = d10
     on_baseline = pr["target_is_rental"]
     rows = [
-        ("decision p10", d10),
-        ("decision p50", d50),
-        ("decision p90", d90),
+        ("band p10", d10),
+        ("band p50", d50),
+        ("band p90", d90),
         (
             "comparable p50 (sensitivity)" if on_baseline else "class baseline p50 (sensitivity)",
             pr["p50"] if on_baseline else pr["baseline"]["p50"],
@@ -289,8 +331,8 @@ def _break_even_table(rec: dict[str, Any]) -> list[str]:
     ]
     rows = sorted((r for r in rows if r[1] is not None), key=lambda r: r[1])
     out = [
-        "| Price scenario | Price (rights WAR) | Break-even weight vs stand pat | "
-        f"vs cheaper starter priced at decision p10 {_f(floor)} [hypothetical] |",
+        f"| Reference point | {_band(rec)} (rights WAR) | Break-even weight vs stand pat | "
+        f"vs cheaper starter at band p10 {_f(floor)} [hypothetical] |",
         "|---|---:|---:|---:|",
     ]
     for label, price in rows:
@@ -306,9 +348,25 @@ def _section_price(rec: dict[str, Any]) -> list[str]:
     dims = ", ".join(f"{k} {v:.2f}" for k, v in pr["target_dims"].items())
     b, cov = pr["baseline"], pr["coverage_before_cutoff"]
     status = "UNPRICED" if pr["status"] == "unpriced" else "priced by comparables"
+    first = pr["comparables"][0] if pr["comparables"] else None
+    lead = (
+        f"**{pr['n_matched_comparables']} of {len(pr['comparables'])} comparables are "
+        "same-class deadline starter deals.**"
+        + (f" The closest is: {first['description']}" if first else "")
+    )
+    narrow = [
+        f"{nm} {v:.2f} (n {n})"
+        for nm, v, n in (
+            ("comparables", cov["knn"], cov["knn_n"]),
+            ("class median", cov["baseline"], cov["baseline_n"]),
+        )
+        if v is not None and v < 0.8
+    ]
     out = [
         f"## 5. Price: **{status}** [inferred, C model {pr['model_version']}, "
         f"trained before {pr['training_cutoff']}]",
+        lead,
+        "",
         f"Unit: {pr['unit']}. {pr['status_reason']}"
         + (
             ", so no comparable price is validated for this deal. "
@@ -325,13 +383,22 @@ def _section_price(rec: dict[str, Any]) -> list[str]:
             if pr["target_is_rental"]
             else "for deals with control the comparable method beat the global median (C)."
         ),
-        f"Interval coverage, nominal 0.80, scored only on same-class pitcher deals before the "
-        f"cutoff: comparables {_f(cov['knn'])} (n {cov['knn_n']}), baseline "
-        f"{_f(cov['baseline'])} (n {cov['baseline_n']}). Full-sample reference: "
+        (
+            "**The p10-p90 bands are too narrow:** they should hold 80% of outcomes and held "
+            + ", ".join(narrow)
+            + ". "
+            if narrow
+            else ""
+        )
+        + f"Coverage is scored on a different population from this deal's price: same-class "
+        f"pitcher deals before the cutoff (n {cov['knn_n']} and {cov['baseline_n']}), while the "
+        f"price would rest on {pr['n_matched_comparables']} matched comparables, so coverage "
+        "does not validate a price for this deal. Full-sample reference: "
         f"{cov['full_sample_reference']}.",
         "",
         f"Comparable-deal sensitivity (not the price). Target dims: {dims} (control from B; the "
-        "pool uses C's seasons-played proxy, so the scales differ).",
+        "pool uses C's seasons-played proxy, so the scales differ; C measures deadline_gap_days "
+        "from July 31 in every season, so a deal on a July 30 deadline reads -1).",
         "| Closest comparables (pre-cutoff) | Date | Distance | Price | Rental |",
         "|---|---|---:|---:|---|",
     ]
@@ -368,7 +435,7 @@ def _section_alternatives(rec: dict[str, Any]) -> list[str]:
         f"{ce['control_seasons_not_guaranteed_after_deal_season']} controlled"
         + (" + options unknown" if ce["option_seasons_terms_unknown"] else "")
     )
-    later = mid["wins_future_guaranteed"] + mid["wins_future_controlled_not_guaranteed"]
+    later = _later(mid["wins_future_guaranteed"], mid["wins_future_controlled_not_guaranteed"])
     obs = pr["actual_price_observed"]
     it = rec["staff"]["internal_replacement"]
     internal_status = (
@@ -382,23 +449,26 @@ def _section_alternatives(rec: dict[str, Any]) -> list[str]:
         if lg["from_club"] == led["player_leg"]["to_club"]
     )
     d10, d50, d90 = ce["market_p10_p50_p90"]
+    band = _band(rec)
+    band_cap = band[0].upper() + band[1:]
     out = [
         "",
         "## 6. Alternatives side by side",
         "| Alternative | Status | Innings this season | Runs this season | Wins this season | "
-        "Wins in later controlled seasons | Control after | Price (rights WAR) |",
+        f"Wins in later controlled seasons | Control after | {band} (rights WAR) |",
         "|---|---|---:|---:|---:|---:|---|---|",
         "| Stand pat | actual option | 0 | 0 | 0 | 0 | 0 | 0 |",
         f"| Internal replacement | {internal_status} | 0 | 0 | 0 | 0 | 0 | 0 |",
         f"| {name}, the actual deal | actual; price {pr['status']} | {mid['innings_now']:.0f} | "
-        f"{mid['runs_now']:.1f} | {mid['wins_now']:.2f} | {later:.2f} | {ctrl} | p10 {_f(d10)}, "
-        f"p50 {_f(d50)}, p90 {_f(d90)} ({ce['price_basis']}; "
-        f"{'not validated' if pr['status'] == 'unpriced' else 'validated by comparables'}) |",
+        f"{mid['runs_now']:.1f} | {mid['wins_now']:.2f} | {later} | {ctrl} | p10 {_f(d10)}, "
+        f"p50 {_f(d50)}, p90 {_f(d90)} ({ce['price_basis']}) |",
         f"| Cheaper rental-type starter | hypothetical | "
         f"{cheap['innings']['hypothetical cheaper starter']:.0f} | {cheap['runs_saved']:.2f} | "
-        f"{ce['cheaper_hypothetical_wins_now']:.2f} | 0 | 0 | at decision p10 {_f(d10)} |",
+        f"{ce['cheaper_hypothetical_wins_now']:.2f} | 0 | 0 | band p10 {_f(d10)} |",
         f"| {name} plus a second prospect | hypothetical | same | same | same | same | same | "
-        "decision p50 plus the added prospect |",
+        "band p50 plus the added prospect |",
+        f"{band_cap}: section 5 found no validated price, so every figure built on this band "
+        "below is a reference, not a valuation.",
         f"Reported package [actual, ledger]: {pkg}. Observed price in this unit: "
         f"{_f(obs['price_war'])} ({obs['missing_reason'] or 'resolved'}; legs: "
         f"{'; '.join(obs['package'])}). Not an input.",
@@ -408,6 +478,7 @@ def _section_alternatives(rec: dict[str, Any]) -> list[str]:
 
 def _section_ceiling(rec: dict[str, Any]) -> list[str]:
     ce = rec["ceiling"]
+    band = _band(rec)
     mid = ce["by_workload"]["mid"]
     top = ce["ceiling_surrendered_rights_war_h2_at_weight_1"]
     lo, hi = ce["by_workload"]["low"]["wins_now"], ce["by_workload"]["high"]["wins_now"]
@@ -418,35 +489,45 @@ def _section_ceiling(rec: dict[str, Any]) -> list[str]:
     ws = [x / wins for x in qs if wins > 0 and x is not None and x > 0]
     span = (
         f"Against standing pat the break-even runs from {min(ws):.2f} to {max(ws):.2f} "
-        f"surrendered WAR per win this season across the decision p10 to p90 "
+        f"surrendered WAR per win this season across the p10 to p90 of the {band} "
         f"({ce['price_basis']}). "
         if ws
         else "No break-even exists because the arm adds no wins this season. "
     )
     rooms = (
         "; ".join(
-            f"weight {w}: {room[w]:+.3f} WAR, bound by {bind[w].replace('_', ' ')}" for w in room
+            f"weight {w}: {_room_words(room[w])} (bound by {bind[w].replace('_', ' ')})"
+            for w in room
         )
         if room
         else "unknown (no price)"
     )
-    later = mid["wins_future_guaranteed"] + mid["wins_future_controlled_not_guaranteed"]
+    later = _later(mid["wins_future_guaranteed"], mid["wins_future_controlled_not_guaranteed"])
+    ceil_txt = (
+        "a surrendered package ceiling that is unknown (the target gets 0 innings, so this is "
+        "not evidence of a zero value)"
+        if top is None
+        else f"a surrendered package worth at most {top:.2f} rights WAR"
+    )
     return [
         "",
         "## 7. Conditional ceiling and the fact that reverses it",
         f"**Ceiling at weight 1:** {mid['innings_now']:.0f} innings, {mid['runs_now']:.1f} runs, "
-        f"{wins:.2f} wins this season ({lo:.2f} to {hi:.2f} across workloads), so a surrendered "
-        f"package worth at most {top:.2f} rights WAR. Later controlled seasons add "
-        f"{later:.2f} wins against the league fallback; they are a separate right, not in the "
+        f"{wins:.2f} wins this season ({_span(lo, hi, 2)}), so "
+        f"{ceil_txt}. Later controlled seasons add "
+        f"{later} wins against the league fallback; they are a separate right, not in the "
         "weight. Weight w means one win this season equals w surrendered WAR over three "
         "seasons, undiscounted, no playoff leverage (not modeled; no title odds).",
         "**The single fact that reverses the choice is ownership's exchange rate between a win "
         f"this season and surrendered future WAR.** {span}"
         f"Room for a second prospect [hypothetical], the smaller of the room against standing "
         f"pat and against the cheaper starter: {rooms}.",
-        "Formula: break-even weight vs stand pat = price / wins this season; vs the cheaper "
-        "starter = (price - decision p10) / (wins this season - cheaper-starter wins). "
-        "Sensitivities, not a single answer:",
+        "What a break-even weight means: a price for three seasons of surrendered rights, "
+        "divided by this season's wins only. A weight of 5 means the deal breaks even only if "
+        "ownership values one win this season at 5 WAR of surrendered future value. Formula: "
+        "vs stand pat = band value / wins this season; vs the cheaper starter = (band value - "
+        "band p10) / (wins this season - cheaper-starter wins). Sensitivities, not a single "
+        "answer:",
         *_break_even_table(rec),
     ]
 
@@ -462,7 +543,8 @@ def _section_retro(rec: dict[str, Any]) -> list[str]:
         parts.append(f"{r['name']} {r['season']} {r['team']}: {r['g']} G, {_f(r['war'])} bWAR")
     return [
         "",
-        "## 8. Retrospective outcome (subsequent production; never an input)",
+        "## 8. Retrospective outcome (subsequent production; never an input; not a verdict)",
+        "Later bWAR says what happened, not whether the decision was right on the morning.",
         "; ".join(parts) + ".",
         "",
         f"Reproduce: `python scripts/ti_replay.py {rec['case']}` with the environment in that "
@@ -481,16 +563,23 @@ def render(rec: dict[str, Any]) -> str:
     ]
     if rec["substitution"]:
         out.append(f"> Substitution note: {rec['substitution']}")
-    if led["status"] == "partial":
-        out.append("> Supplementary, partial event (unnamed PTBNL), not a sanctioned control.")
-    elif (
-        rec["role"] == "control"
-        and rec["target_rate"]["ra9_forecast"] >= (rec["allocation"]["fallback_ra9"])
-    ):
+    cu = rec["control_usability"]
+    if cu["usable_as_control"] is False:
         out.append(
-            "> Degenerate control (forecast equals fallback; shows nothing about calibration)."
+            "> **NOT USABLE AS A CONTROL; do not cite it as one.** "
+            + "; ".join(cu["reasons"])
+            + "."
         )
-    out += ["", LABELS, ""]
+    season = rec["staff"]["season"]
+    out += [
+        "",
+        f"> **Data caveat:** the snapshot holds no {season} in-season runs or innings for any "
+        f"pitcher, so every forecast uses seasons before {season} only; {season} starts count "
+        "toward roles, not rates.",
+        "",
+        LABELS,
+        "",
+    ]
     out += _section_staff(rec)
     out.append("")
     out += _section_rules(rec)
