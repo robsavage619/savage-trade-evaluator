@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from typing import Any
 
 import duckdb
@@ -47,7 +48,12 @@ def learn_parent_map(
 
 
 def club_of(
-    pmap: ParentMap, mlb: set[int], season: int, team_id: int | None, *, fallback: bool = True
+    pmap: ParentMap,
+    mlb: AbstractSet[int],
+    season: int,
+    team_id: int | None,
+    *,
+    fallback: bool = True,
 ) -> int | None:
     """The MLB club behind ``team_id``: itself, its mapped parent, or agreeing adjacent seasons."""
     if team_id is None:
@@ -63,7 +69,7 @@ def club_of(
 
 
 def deal_mapped(
-    legs: Sequence[Leg], season: int, pmap: ParentMap, mlb: set[int], *, repair: bool = True
+    legs: Sequence[Leg], season: int, pmap: ParentMap, mlb: AbstractSet[int], *, repair: bool = True
 ) -> bool:
     """True when every leg resolves to MLB clubs on both ends and at least two clubs are involved.
 

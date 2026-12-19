@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from datetime import date
+from pathlib import Path
 from typing import Any
 
 import duckdb
+import pytest
 
 from savage_trade_evaluator.storage import trade_ledger as tl
+from savage_trade_evaluator.storage.affiliate_parent import learn_parent_map
 from savage_trade_evaluator.storage.schemas import DDL_STATEMENTS
 
+SNAPSHOT = Path("/Users/robsavage/Documents/Trade-Intelligence/ti-20261216-1/snapshots/trades.db")
 SNAP = "testsnap0001"
 SD = (135, "San Diego Padres")
 DOD = (119, "Los Angeles Dodgers")
@@ -318,3 +322,66 @@ def test_load_raw_reads_only_trade_rows_from_duckdb() -> None:
     raw = tl.load_raw(conn)
     assert list(raw) == [1]
     assert raw[1][0]["player_id"] == 11
+
+
+# ---- affiliate-parent map (opt-in) ------------------------------------------------
+
+TEX = (140, "Texas Rangers")
+BUR = (420, "Burlington Bees")
+HIC = (448, "Hickory Crawdads")
+COMPANION_DESC = (
+    "Texas Rangers Traded RHP Guillermo Moscoso to Oakland Athletics and "
+    "Burlington Bees Traded RHP Ryan Kelly to Hickory Crawdads."
+)
+
+
+def _companion_rows() -> list[dict[str, Any]]:
+    return [
+        row(5, 0, "2011-01-08", BUR, HIC, 502462, "Ryan Kelly", COMPANION_DESC),
+        row(5, 1, "2011-01-08", TEX, OAK, 446861, "Guillermo Moscoso", COMPANION_DESC),
+    ]
+
+
+def test_affiliate_legs_stay_unmapped_by_default() -> None:
+    legs = tl.build_event_legs(_companion_rows(), SNAP)
+    kelly = next(lg for lg in legs if lg["player_id"] == 502462)
+    assert (kelly["from_club"], kelly["from_club_basis"]) == (None, "non_mlb")
+
+
+def test_parent_map_maps_affiliate_legs_to_parent_clubs() -> None:
+    pmap = {(2011, 420): 133, (2011, 448): 140}
+    legs = tl.build_event_legs(_companion_rows(), SNAP, parent_map=pmap)
+    kelly = next(lg for lg in legs if lg["player_id"] == 502462)
+    assert (kelly["from_club"], kelly["to_club"]) == (133, 140)
+    assert kelly["from_club_basis"] == "affiliate_parent"
+    assert "club_via_affiliate_parent" in kelly["quality_flags"]
+    assert "non_mlb_club_leg" not in kelly["quality_flags"]
+    ev = event(tl.assemble(legs), 5)
+    assert ev["status"] == "complete" and sorted(ev["clubs"]) == [133, 140]
+
+
+def test_map_club_ignores_an_affiliate_missing_from_the_map() -> None:
+    assert tl.map_club(420, "Burlington Bees", season=2011, parent_map={}) == (None, "non_mlb")
+    assert tl.map_club(420, "Burlington Bees", season=2011, parent_map={(2011, 420): 133}) == (
+        133,
+        "affiliate_parent",
+    )
+
+
+@pytest.mark.skipif(not SNAPSHOT.exists(), reason="trade snapshot not on this machine")
+def test_snapshot_2011_13_mapped_events_default_and_with_parent_map() -> None:
+    conn = duckdb.connect(str(SNAPSHOT), read_only=True)
+    raw = {k: v for k, v in tl.load_raw(conn).items() if v[0]["date"].year in (2011, 2012, 2013)}
+    pmap = learn_parent_map(conn)
+    bad = {"club_unmapped_leg", "counterparty_club_missing", "counterparty_not_mlb", "no_club_ids"}
+
+    def mapped_by_year(parent_map: Any) -> dict[int, int]:
+        events = tl.assemble(tl.visible_legs(tl.build_ledger(raw, "x", parent_map), "9999-12-31"))
+        out = {2011: 0, 2012: 0, 2013: 0}
+        for e in events:
+            if not e.get("duplicate_of") and len(e["clubs"]) >= 2 and not bad & set(e["reasons"]):
+                out[int(e["deal_date"][:4])] += 1
+        return out
+
+    assert mapped_by_year(None) == {2011: 65, 2012: 148, 2013: 160}
+    assert mapped_by_year(pmap) == {2011: 142, 2012: 171, 2013: 185}

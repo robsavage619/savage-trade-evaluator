@@ -7,7 +7,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from savage_trade_evaluator.config import DUCKDB_PATH
 from savage_trade_evaluator.modeling.v3 import V3FitResult
+
+
+@pytest.fixture(autouse=True)
+def _never_create_the_default_store():
+    """Fail the test that creates the default store; a partial store breaks later runs."""
+    existed = DUCKDB_PATH.exists()
+    yield
+    if not existed and DUCKDB_PATH.exists():
+        DUCKDB_PATH.unlink()
+        pytest.fail(f"test created the default store at {DUCKDB_PATH}; use tmp_path or monkeypatch")
 
 
 @pytest.fixture()
