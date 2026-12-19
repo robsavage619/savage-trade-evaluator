@@ -38,6 +38,17 @@ class Case:
     surrendered_names: tuple[str, ...] = ()
     unresolved_assets: tuple[str, ...] = ()
     flags: tuple[str, ...] = field(default_factory=tuple)
+    deadline: str = ""  # the season's trade deadline (ISO date); required, see DEADLINES
+    prior_qo: bool | None = None  # None = no record either way
+    prior_qo_source: str | None = None
+    joined_seller: str | None = None  # date the seller acquired him (10-and-5 club years)
+    no_trade_record: str | None = None  # "granted", "denied" or None when there is no evidence
+    option_seasons: tuple[int, ...] = ()  # club or mutual option seasons, terms unknown
+
+
+# Non-waiver trade deadline by season. 2018: last deals in the snapshot are dated 07-31.
+# 2024: last 40-man deals in the snapshot are dated 07-30 (the deadline was 6 p.m. ET).
+DEADLINES = {2018: "2018-07-31", 2024: "2024-07-30"}
 
 
 TOR = Club(141, "TOR")
@@ -71,6 +82,7 @@ HAPP = Case(
     ),
     surrendered_ids=(641856, 592273),
     surrendered_names=("Billy McKinney", "Brandon Drury"),
+    deadline=DEADLINES[2018],
 )
 
 ARCHER = Case(
@@ -105,6 +117,8 @@ ARCHER = Case(
         "It is run in addition because every player leg is identified; the unresolved asset is "
         "left unpriced, never zero."
     ),
+    deadline=DEADLINES[2018],
+    option_seasons=(2020, 2021),
 )
 
 ANDRIESE = Case(
@@ -135,6 +149,39 @@ ANDRIESE = Case(
         "Chris Archer (event 372130) is only 'partial' in the A ledger (unnamed PTBNL). Nearest "
         "complete starter-with-control event the same week is Matt Andriese, TB to ARI, 2018-07-25."
     ),
+    deadline=DEADLINES[2018],
 )
 
-CASES = {c.key: c for c in (HAPP, ANDRIESE, ARCHER)}
+SDP = Club(135, "SDP")
+
+PEREZ = Case(
+    key="perez_2024_rental",
+    role="rental",
+    label="Martín Pérez, Pittsburgh to San Diego, impending free agent (Padres decision)",
+    event_id=791230,
+    deal_date="2024-07-30",
+    player_id=527048,
+    player_name="Martín Pérez",
+    buyer=SDP,
+    seller=PIT,
+    salary_usd={2024: 8_000_000},
+    aav_usd=8_000_000,
+    end_season=2024,
+    service_days_season_start=None,
+    free_agent_after_season=True,
+    guaranteed_control_seasons_after=0,
+    contract_notes=(
+        "one-year contract signed 2024-01-05 (mlb_free_agents, 2023 offseason row); 2024 salary "
+        "8M (bwar_pitching.salary); spotrac has no row for him, so service days are unknown",
+        "control ends with the one-year contract: free agent after 2024 by the contract term",
+    ),
+    surrendered_ids=(815858,),
+    surrendered_names=("Ronaldys Jimenez",),
+    deadline=DEADLINES[2024],
+    prior_qo=True,
+    prior_qo_source="mlb_free_agents 2022: 'Qualifying Offer Accepted' (Texas, 2022-11-15)",
+    joined_seller="2024-01-05",
+    flags=("surrendered_prospect_rights_after_2026_unpriced",),
+)
+
+CASES = {c.key: c for c in (HAPP, ANDRIESE, ARCHER, PEREZ)}

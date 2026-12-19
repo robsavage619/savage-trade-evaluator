@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from datetime import date
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -228,20 +229,68 @@ def buyer_starters(
     return out, {"ambiguous_appearances_dropped": amb}
 
 
-def on_il(conn: duckdb.DuckDBPyConnection, ids: list[int], cutoff: str) -> set[int]:
-    """Players whose latest known injured-list stint was open on the cutoff morning."""
+IL_PLAUSIBLE_DAYS = 365
+
+
+def open_il(rows: list[tuple[int, str, str | None]], cutoff: str) -> tuple[set[int], set[int]]:
+    """Stints open on the cutoff morning from (player, placement, activation) rows.
+
+    A stint with activation more than a year after placement still counts as open (a season-ending
+    injury looks like that), but its player is also returned as unreliable because the table is
+    positionally matched. A row whose activation precedes its placement carries no information.
+
+    Returns:
+        (players with an open stint, the subset whose open stint has an implausible activation).
+    """
+    opened: set[int] = set()
+    plausible: set[int] = set()
+    for pid, placed, activated in rows:
+        if placed >= cutoff or (activated is not None and activated < placed):
+            continue
+        if activated is None or activated >= cutoff:
+            opened.add(int(pid))
+            span = (
+                0
+                if activated is None
+                else (date.fromisoformat(activated) - date.fromisoformat(placed)).days
+            )
+            if span <= IL_PLAUSIBLE_DAYS:
+                plausible.add(int(pid))
+    return opened, opened - plausible
+
+
+def on_il(
+    conn: duckdb.DuckDBPyConnection, ids: list[int], cutoff: str
+) -> tuple[set[int], set[int]]:
+    """Players with an injured-list stint open on the cutoff morning, and the unreliable subset."""
     if not ids:
-        return set()
+        return set(), set()
     q = ",".join(str(int(i)) for i in ids)
-    df = conn.execute(
-        f"""SELECT DISTINCT player_id FROM il_stints
-            WHERE player_id IN ({q}) AND season = {int(cutoff[:4])}
-            AND placement_date < DATE '{cutoff}'
-            AND (activation_date IS NULL OR (activation_date >= DATE '{cutoff}'
-                 AND activation_date >= placement_date
-                 AND activation_date - placement_date <= 365))"""
-    ).df()
-    return {int(x) for x in df["player_id"]}
+    rows = conn.execute(
+        f"""SELECT player_id, CAST(placement_date AS VARCHAR), CAST(activation_date AS VARCHAR)
+            FROM il_stints WHERE player_id IN ({q}) AND season = {int(cutoff[:4])}"""
+    ).fetchall()
+    return open_il([(int(a), b, c) for a, b, c in rows], cutoff)
+
+
+def league_calendar(conn: duckdb.DuckDBPyConnection, season: int) -> tuple[str, str]:
+    """Pay-season bounds approximated by the median club's first and last regular-season game.
+
+    A club's own first game can be an overseas opener (San Diego, Seoul, 2024-03-20) that does not
+    move the league's pay calendar, so the median over clubs is used.
+    """
+    rows = conn.execute(
+        """WITH g AS (
+               SELECT visitor_team_bref AS club, game_date FROM game_logs WHERE season = ?
+               UNION ALL
+               SELECT home_team_bref, game_date FROM game_logs WHERE season = ?)
+           SELECT club, CAST(MIN(game_date) AS VARCHAR), CAST(MAX(game_date) AS VARCHAR)
+           FROM g GROUP BY club""",
+        [season, season],
+    ).fetchall()
+    firsts = sorted(r[1] for r in rows)
+    lasts = sorted(r[2] for r in rows)
+    return firsts[len(firsts) // 2], lasts[len(lasts) // 2]
 
 
 def forecast_quantile(hist: pd.DataFrame, season: int, k_ip: float, q: float) -> tuple[float, int]:

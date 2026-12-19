@@ -14,7 +14,7 @@ import os
 import sys
 import warnings
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 
@@ -40,12 +40,30 @@ def load_c_pricing() -> Any:
     return mod
 
 
+def starter_flags(conn: Any, acq: pd.DataFrame) -> pd.DataFrame:
+    """Per (event, receiver): did it acquire a starter (10+ starts and starts in at least half
+    his games the season before the deal; a pre-cutoff fact)."""
+    bp = conn.execute(
+        "SELECT mlb_id, year_id, SUM(g) g, SUM(gs) gs FROM bwar_pitching "
+        "WHERE mlb_id IS NOT NULL GROUP BY 1, 2"
+    ).df()
+    a = acq.assign(prior=acq["first_season"] - 1).merge(
+        bp, left_on=["mlb_player_id", "prior"], right_on=["mlb_id", "year_id"], how="left"
+    )
+    a["sp"] = (a["gs"].fillna(0) >= 10) & (a["gs"].fillna(0) >= 0.5 * a["g"].fillna(1))
+    sp = cast(pd.Series, a.groupby(["trade_event_id", "to_team_bref"])["sp"].any())
+    return sp.reset_index(name="acq_starter").rename(
+        columns={"trade_event_id": "event_id", "to_team_bref": "receiver"}
+    )
+
+
 def pricing_context(
-    mod: Any, case: Case, snap: str, legs: pd.DataFrame, descs: dict[int, str]
+    mod: Any, case: Case, snap: str, legs: pd.DataFrame, descs: dict[int, str], conn: Any
 ) -> dict[str, Any]:
     """Deals for 2013 through the case season, each priced by a model fit before that Jan 1."""
     y = int(case.deal_date[:4])
     rows: list[dict[str, Any]] = []
+    acq: list[pd.DataFrame] = []
     cur_y: Any = None
     model_y: Any = None
     for yy in range(2013, y + 1):
@@ -53,9 +71,13 @@ def pricing_context(
         if cur.empty:
             continue
         rows += mod.deals_for_year(cur, yy, f"{yy}-01-01", snap)
+        acq.append(cur[["trade_event_id", "to_team_bref", "mlb_player_id", "first_season"]])
         if yy == y:
             cur_y, model_y = cur, model
     deals = pd.DataFrame(rows)
+    flags = starter_flags(conn, pd.concat(acq).dropna(subset=["to_team_bref", "mlb_player_id"]))
+    deals = deals.merge(flags, on=["event_id", "receiver"], how="left")
+    deals["acq_starter"] = deals["acq_starter"].fillna(False).astype(bool)
     leg = cur_y[
         (cur_y["trade_event_id"] == case.event_id) & (cur_y["mlb_player_id"] == case.player_id)
     ]
@@ -95,26 +117,39 @@ def main() -> None:
                 "SELECT trade_event_id, description FROM trade_events"
             ).fetchall()
         }
-        hist = D.load_history(conn, 2018)
-        fit = D.fit_shrinkage(hist, 2018)
-        sal_df = conn.execute(
-            "SELECT mlb_player_id, MAX(base_salary) b FROM spotrac_player_contracts WHERE season = 2018 GROUP BY 1"
-        ).df()
-        sal_df = sal_df.dropna()
-        sal = {int(a): int(b) for a, b in zip(sal_df["mlb_player_id"], sal_df["b"], strict=True)}
+        by_season: dict[int, tuple[pd.DataFrame, dict[str, Any], dict[int, int]]] = {}
         for key in keys:
             case = CASES[key]
-            ctx = pricing_context(mod, case, snap, legs, descs)
+            season = int(case.deal_date[:4])
+            if season not in by_season:
+                hist = D.load_history(conn, season)
+                sal_df = conn.execute(
+                    "SELECT mlb_player_id, MAX(base_salary) b FROM spotrac_player_contracts "
+                    "WHERE season = ? GROUP BY 1",
+                    [season],
+                ).df()
+                sal_df = sal_df.dropna()
+                by_season[season] = (
+                    hist,
+                    D.fit_shrinkage(hist, season),
+                    {
+                        int(a): int(b)
+                        for a, b in zip(sal_df["mlb_player_id"], sal_df["b"], strict=True)
+                    },
+                )
+            hist, fit, sal = by_season[season]
+            ctx = pricing_context(mod, case, snap, legs, descs, conn)
             led = run.ledger_block(case, LEDGER, snap)
             st = run.staff_block(conn, case, hist, fit)
-            tgt = run.rate_block(hist, fit, case.player_id, int(case.deal_date[:4]))
-            fb = D.league_starter_ra9(hist, int(case.deal_date[:4]) - 1)
+            tgt = run.rate_block(hist, fit, case.player_id, season)
+            fb = D.league_starter_ra9(hist, season - 1)
             alloc = run.allocation_block(case, st, tgt, fb)
-            fut = run.future_block(case, st, tgt, fb)
             rules = run.rules_block(case, st)
             proj = rules["rights_projection"]
-            ctrl = proj["control_through"] - int(case.deal_date[:4]) + 1
+            fut = run.future_block(case, st, tgt, fb, proj["control_through"])
+            ctrl = proj["control_through"] - season + 1
             price = run.price_block(case, ctx, snap, ctrl)
+            decision_price = run.decision_price(price)
             rec: dict[str, Any] = {
                 "record_type": "decision_replay",
                 "version": run.REPLAY_VERSION,
@@ -134,9 +169,10 @@ def main() -> None:
                 "future": fut,
                 "price": price,
                 "rules": rules,
-                "economics": run.econ_block(case, st, sal),
+                "economics": run.econ_block(case, D.league_calendar(conn, season), sal),
                 "contract_notes": list(case.contract_notes),
-                "ceiling": run.ceiling_block(case, alloc, fut, price),
+                "ceiling": run.ceiling_block(case, alloc, fut, decision_price),
+                "ceiling_knn_sensitivity": run.ceiling_block(case, alloc, fut, price),
                 "retrospective": {
                     "status": "subsequent production, never an input",
                     "rows": run.retrospective(conn, case),
