@@ -11,7 +11,7 @@ from collections.abc import Mapping
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
@@ -20,14 +20,14 @@ from savage_trade_evaluator.modeling import ti_price
 from savage_trade_evaluator.replay import data as D  # noqa: N812
 from savage_trade_evaluator.replay import staff
 from savage_trade_evaluator.replay.cases import Case
+from savage_trade_evaluator.rules import cbt, rights, timeline, transactions
 from savage_trade_evaluator.rules import economics as econ
-from savage_trade_evaluator.rules import rights, timeline, transactions
 from savage_trade_evaluator.storage import trade_ledger
 
 if TYPE_CHECKING:
     import duckdb
 
-REPLAY_VERSION = "ti-replay-0.1"
+REPLAY_VERSION = "ti-replay-0.2"
 SEED = 0
 FALLBACK_SHIFTS = (0.0, 0.5, 1.0)
 
@@ -108,7 +108,7 @@ def staff_block(
     sched = D.schedule(conn, case.buyer.bref, season, case.deal_date)
     starts, dropped = D.buyer_starters(conn, case.buyer.bref, season, case.deal_date)
     starts = starts[starts["starts"] >= 1].reset_index(drop=True)
-    il = D.on_il(conn, [int(x) for x in starts["mlb_id"]], case.deal_date)
+    il, il_unreliable = D.on_il(conn, [int(x) for x in starts["mlb_id"]], case.deal_date)
 
     def row(r: pd.Series) -> dict[str, Any]:
         ra9, w_ip = D.regressed_ra9(hist, int(r["mlb_id"]), season, k, lg_ra9)
@@ -121,6 +121,7 @@ def staff_block(
             "ra9_forecast": round(ra9, 3),
             "weighted_prior_ip": round(w_ip, 1),
             "il_open_on_cutoff": int(r["mlb_id"]) in il,
+            "il_flag_unreliable": int(r["mlb_id"]) in il_unreliable,
             **{kk: (None if v is None else round(v, 3)) for kk, v in wl.items()},
         }
 
@@ -141,7 +142,10 @@ def staff_block(
         "bottleneck": bottleneck,
         "next_starters_by_pre_cutoff_starts": candidates[:4],
         "internal_replacement": internal,
-        "unverified_il_flag_note": "il_stints is positionally matched and noisy (worker C L10)",
+        "unverified_il_flag_note": (
+            "il_stints is positionally matched and noisy (worker C L10); a stint whose "
+            "activation is more than a year after placement counts as open and is flagged"
+        ),
         "dropped": dropped,
     }
 
@@ -234,14 +238,34 @@ def allocation_block(
     }
 
 
+def control_seasons(case: Case, control_through: int) -> dict[str, int]:
+    """Seasons of control after the deal season, by kind.
+
+    Guaranteed seasons are under contract; controlled-not-guaranteed are arbitration or reserve
+    years whose salary is set later. Club options are not counted.
+    """
+    total = max(0, control_through - int(case.deal_date[:4]))
+    g = min(case.guaranteed_control_seasons_after, total)
+    return {"guaranteed": g, "controlled_not_guaranteed": total - g}
+
+
 def future_block(
-    case: Case, st: dict[str, Any], tgt: dict[str, Any], fallback_ra9: float
+    case: Case, st: dict[str, Any], tgt: dict[str, Any], fallback_ra9: float, control_through: int
 ) -> dict[str, Any]:
-    """Guaranteed seasons after the deal season, against the league fallback, no aging."""
+    """One full future season against the league fallback (no aging), and its control seasons.
+
+    Reported apart from this season, never summed into it.
+    """
     lg_ips = st["league_ip_per_start_prior_season"]
-    n = case.guaranteed_control_seasons_after
-    out: dict[str, Any] = {"seasons": n, "per_season": [], "flags": []}
-    if n == 0:
+    cs = control_seasons(case, control_through)
+    out: dict[str, Any] = {
+        "seasons_guaranteed": cs["guaranteed"],
+        "seasons_controlled": cs["controlled_not_guaranteed"],
+        "option_seasons_terms_unknown": list(case.option_seasons),
+        "per_season": [],
+        "flags": [],
+    }
+    if cs["guaranteed"] + cs["controlled_not_guaranteed"] == 0:
         return out
     wl = tgt["workload"]
     full = staff.slot_innings(D.SEASON_GAMES, D.ROTATION, lg_ips)
@@ -260,7 +284,11 @@ def future_block(
                 "runs_saved": a["runs_saved"],
             }
         )
-    out["flags"] = ["future staff unknown: measured against the league fallback", "no aging curve"]
+    out["flags"] = [
+        "future staff unknown: measured against the league fallback",
+        "no aging curve",
+        "salary in controlled-not-guaranteed seasons is set later and unknown",
+    ]
     return out
 
 
@@ -304,6 +332,101 @@ def _scale_sensitivity(tb: pd.Series, pool: pd.DataFrame, est: Any) -> dict[str,
         "p50_without_closest_min": min(wov) if wov else None,
         "p50_without_closest_max": max(wov) if wov else None,
         "n_variants": len(p10s),
+    }
+
+
+MIN_MATCHED_COMPARABLES = 5  # of the 10 neighbors, same class deadline starter deals
+MIN_BASELINE_N = 10
+DEADLINE_MONTHS = (7, 8)
+
+
+def class_baseline(pool: pd.DataFrame, *, is_rental: bool) -> dict[str, Any]:
+    """Plain median and 10th/90th percentiles of priced pitcher deals in the target's class.
+
+    The stronger baseline for rentals (agent 3 audit: comparable kNN never beat it out of time).
+    ``loo_p50_min``/``max`` are the medians after removing each deal in turn.
+    """
+    m = (
+        pool["price_war"].notna()
+        & (pool["is_rental"].astype(bool) == is_rental)
+        & (pool["pitcher_share"] >= 0.5)
+    )
+    v = pool.loc[m, "price_war"].to_numpy(dtype=float)
+    out: dict[str, Any] = {
+        "label": ("rental" if is_rental else "control") + "-pitcher median of earlier deals",
+        "n": len(v),
+    }
+    if len(v) == 0:
+        return {
+            **out,
+            "p10": None,
+            "p50": None,
+            "p90": None,
+            "loo_p50_min": None,
+            "loo_p50_max": None,
+        }
+    loo = [float(np.median(np.delete(v, i))) for i in range(len(v))] if len(v) > 1 else []
+    return {
+        **out,
+        "p10": float(np.quantile(v, 0.1)),
+        "p50": float(np.median(v)),
+        "p90": float(np.quantile(v, 0.9)),
+        "loo_p50_min": min(loo) if loo else None,
+        "loo_p50_max": max(loo) if loo else None,
+    }
+
+
+def _matched(c: dict[str, Any], is_rental: bool) -> bool:
+    return (
+        c.get("is_rental") is is_rental
+        and bool(c.get("acq_starter"))
+        and (c.get("pitcher_share") or 0) >= 0.5
+        and int(str(c["date"])[5:7]) in DEADLINE_MONTHS
+    )
+
+
+def coverage_before_cutoff(
+    deals: pd.DataFrame, when: pd.Timestamp, *, is_rental: bool
+) -> dict[str, Any]:
+    """Out-of-time p10-p90 coverage of kNN and the class baseline (nominal 0.80).
+
+    Scored on same-class pitcher deals dated before the cutoff, each priced only from deals
+    dated before it.
+    """
+    dims = list(ti_price.DIST_DIMS)
+    priced = deals[deals["price_war"].notna() & (deals["date"] < when)]
+    tg = cast(
+        pd.DataFrame,
+        priced[
+            (priced["is_rental"].astype(bool) == is_rental)
+            & (priced["pitcher_share"] >= 0.5)
+            & (priced["season"] >= 2014)
+        ],
+    )
+    hit: dict[str, list[bool]] = {"knn": [], "baseline": []}
+    for _, t in tg.iterrows():
+        past = cast(
+            pd.DataFrame,
+            deals[(deals["date"] < t["date"]) & (deals["event_id"] != t["event_id"])],
+        )
+        y = float(cast(float, t["price_war"]))
+        comp = cast(pd.DataFrame, past[past[dims].notna().all(axis=1)])
+        e = ti_price.comparable_estimate(t, comp, k=10)
+        if e.p10 is not None and e.p90 is not None:
+            hit["knn"].append(e.p10 <= y <= e.p90)
+        b = class_baseline(past, is_rental=is_rental)
+        if b["n"] >= MIN_BASELINE_N:
+            hit["baseline"].append(b["p10"] <= y <= b["p90"])
+    return {
+        "nominal": 0.8,
+        "knn": None if not hit["knn"] else round(float(np.mean(hit["knn"])), 3),
+        "knn_n": len(hit["knn"]),
+        "baseline": None if not hit["baseline"] else round(float(np.mean(hit["baseline"])), 3),
+        "baseline_n": len(hit["baseline"]),
+        "full_sample_reference": (
+            "rental targets 2014-2025 (later than most cutoffs; context, not an input): kNN 0.68, "
+            "rental median 0.78, rental-pitcher median 0.77 (agent 3 price_audit.json)"
+        ),
     }
 
 
@@ -356,9 +479,26 @@ def price_block(
                 "is_rental": None if r is None else bool(r["is_rental"]),
                 "pitcher_share": None if r is None else float(r["pitcher_share"]),
                 "has_ptbnl": None if r is None else bool(r["has_ptbnl"]),
+                "acq_starter": None if r is None else bool(r.get("acq_starter", False)),
             }
         )
+    target_rental = bool(tb["control_left_max"] <= 1)
+    n_matched = sum(_matched(c, target_rental) for c in comps)
+    priced_pre = cast(pd.DataFrame, deals[(deals["date"] < when)])
+    baseline = class_baseline(priced_pre, is_rental=target_rental)
+    status = "priced" if n_matched >= MIN_MATCHED_COMPARABLES else "unpriced"
     return {
+        "status": status,
+        "status_reason": (
+            f"{n_matched} of {len(comps)} comparables are same-class deadline starter deals "
+            f"(need {MIN_MATCHED_COMPARABLES})"
+        ),
+        "target_is_rental": target_rental,
+        "n_matched_comparables": n_matched,
+        "baseline": baseline,
+        "coverage_before_cutoff": coverage_before_cutoff(
+            deals, cast(pd.Timestamp, when), is_rental=target_rental
+        ),
         "unit": "expected rights-period WAR (first season + 2) of players the buyer surrendered",
         "model_version": ctx["model_version"],
         "training_cutoff": ctx["training_cutoff"],
@@ -394,23 +534,94 @@ def price_block(
     }
 
 
+def ten_and_five(case: Case, days_into_season: int) -> dict[str, str]:
+    """Whether 10-and-5 consent applies.
+
+    Not applicable with under 10 years of service on the cutoff or under 5 years with the
+    seller; otherwise unknown, because the snapshot has no record.
+    """
+    s0 = case.service_days_season_start
+    if s0 is not None and s0 + days_into_season < 10 * rights.DAYS_PER_YEAR:
+        yrs = (s0 + days_into_season) / rights.DAYS_PER_YEAR
+        return {"status": "not_applicable", "reason": f"{yrs:.2f} service years on the cutoff"}
+    if case.joined_seller is not None:
+        yrs = (date.fromisoformat(case.deal_date) - date.fromisoformat(case.joined_seller)).days
+        if yrs < 5 * 365:
+            return {
+                "status": "not_applicable",
+                "reason": f"with the seller since {case.joined_seller}, under 5 years",
+            }
+    return {"status": "unknown", "reason": "service with the club not derivable from the snapshot"}
+
+
+def transaction_verdict(
+    case: Case, *, as_of: str, incoming: int, outgoing: int, ten_five: str = "unknown"
+) -> dict[str, Any]:
+    """B's transaction check with the case's dated deadline and every consent it needs."""
+    consents = [transactions.Consent(case.player_id, "no_trade_clause", case.no_trade_record)]
+    if ten_five == "unknown":
+        consents.append(transactions.Consent(case.player_id, "10_and_5", None))
+    v = transactions.check_transaction(
+        as_of=as_of,
+        involves_40man_player=True,
+        deadline=case.deadline or None,
+        consents=tuple(consents),
+        incoming_40man=incoming,
+        outgoing_40man=outgoing,
+    )
+    return {"status": v.status, "reasons": list(v.reasons)}
+
+
+def decision_price(price: dict[str, Any]) -> dict[str, Any]:
+    """The price the ceiling uses.
+
+    Rentals use the class baseline (comparables never beat it out of time); other deals use the
+    comparable estimate (it beat the global median on long-control deals, C/results.json). Either
+    way the record's ``status`` says whether it is validated.
+    """
+    if price.get("target_is_rental"):
+        b = price.get("baseline") or {}
+        return {
+            "basis": b.get("label"),
+            "p10": b.get("p10"),
+            "p50": b.get("p50"),
+            "p90": b.get("p90"),
+            "p50_without_closest": None,
+        }
+    return {
+        "basis": "comparable deals (k = 10)",
+        "p10": price.get("p10"),
+        "p50": price.get("p50"),
+        "p90": price.get("p90"),
+        "p50_without_closest": price.get("p50_without_closest"),
+    }
+
+
 def rules_block(case: Case, st: dict[str, Any]) -> dict[str, Any]:
     """B rights, qualifying-offer paths and transaction verdicts, as known on the cutoff."""
+    season = int(case.deal_date[:4])
     played = st["record_before_cutoff"]["played"]
     done = round(172 * played / D.SEASON_GAMES)
     s0 = case.service_days_season_start
-    proj = None
     if s0 is not None:
         p = rights.project_rights(
             service_days_now=s0 + done,
             days_remaining=172 - done,
-            season=int(case.deal_date[:4]),
+            season=season,
             contract_end_season=case.end_season,
         )
-        proj = {**asdict(p), "flags": list(p.flags)}
+        proj: dict[str, Any] = {**asdict(p), "flags": list(p.flags)}
+    else:
+        proj = {
+            "service_days_end": None,
+            "arb_status": "unknown",
+            "fa_season": case.end_season + 1 if case.free_agent_after_season else None,
+            "control_through": case.end_season,
+            "flags": ["service_days_unknown: control from the contract term"],
+        }
     paths = rights.rental_paths(
         as_of=case.deal_date,
-        prior_qo=None,
+        prior_qo=case.prior_qo,
         free_agent_after_season=case.free_agent_after_season,
     )
     qp = {
@@ -423,40 +634,46 @@ def rules_block(case: Case, st: dict[str, Any]) -> dict[str, Any]:
         for k, v in paths.items()
     }
     n_out = len(case.surrendered_names) + len(case.unresolved_assets)
+    tf = ten_and_five(case, done)
 
-    def verdict(inc: int, out: int) -> dict[str, Any]:
-        v = transactions.check_transaction(
-            as_of=case.deal_date,
-            involves_40man_player=True,
-            deadline=f"{case.deal_date[:4]}-07-31",
-            incoming_40man=inc,
-            outgoing_40man=out,
+    def verdict(out_n: int) -> dict[str, Any]:
+        return transaction_verdict(
+            case, as_of=case.deal_date, incoming=1, outgoing=out_n, ten_five=tf["status"]
         )
-        return {"status": v.status, "reasons": list(v.reasons)}
 
     return {
         "rule_version": timeline.RULE_VERSION,
         "rights_projection": proj,
         "qualifying_offer": qp,
-        "prior_qo_known": False,
+        "prior_qo_known": case.prior_qo is not None,
+        "prior_qo_source": case.prior_qo_source,
+        "ten_and_five": tf,
+        "deadline": case.deadline,
         "transaction": {
-            "actual_shape": verdict(1, n_out),
-            "cheaper_hypothetical": verdict(1, 1),
-            "second_prospect_hypothetical": verdict(1, n_out + 1),
+            "actual_shape": verdict(n_out),
+            "cheaper_hypothetical": verdict(1),
+            "second_prospect_hypothetical": verdict(n_out + 1),
             "not_in_snapshot": [
                 "no-trade clause status",
-                "10-and-5 status from service with the club (not derived)",
                 "40-man spots of the buyer",
+                "restricted-list status of the buyer's starters",
             ],
         },
     }
 
 
-def econ_block(case: Case, st: dict[str, Any], sal: Mapping[int, int | None]) -> dict[str, Any]:
-    """Cash and tax by alternative for both clubs. Unknown inputs stay unknown."""
+def econ_block(
+    case: Case, calendar: tuple[str, str], sal: Mapping[int, int | None]
+) -> dict[str, Any]:
+    """Cash and tax by alternative for both clubs. Unknown inputs stay unknown.
+
+    ``calendar`` is the league pay season (first, last day). ``tax_headroom_break_even_usd`` is
+    the buyer's added tax payroll this season: with at least that much room under the threshold
+    the deal adds no tax; with less it adds tax on the overage at a rate set by the club's
+    carried status (unknown) and can prevent a reset.
+    """
     season = int(case.deal_date[:4])
-    last = date.fromisoformat(st["last_day"])
-    first = date.fromisoformat(st["first_day"])
+    first, last = (date.fromisoformat(x) for x in calendar)
     deal = date.fromisoformat(case.deal_date)
     frac = (last - deal).days / ((last - first).days + 1)
     target = econ.Contract(case.player_id, dict(case.salary_usd), case.aav_usd, case.end_season)
@@ -497,7 +714,10 @@ def econ_block(case: Case, st: dict[str, Any], sal: Mapping[int, int | None]) ->
         }
         for r in out
     ]
+    buyer_now = next(r for r in recs if r["club"] == case.buyer.mlb_id and r["season"] == season)
+    threshold = cbt.cbt_tax(0, season=season, as_of=case.deal_date, prior_consecutive=0)
     return {
+        "pay_calendar": list(calendar),
         "fraction_of_season_remaining": round(frac, 4),
         "actual_shape": recs,
         "players_without_known_salary": unknown + list(case.unresolved_assets),
@@ -510,7 +730,17 @@ def econ_block(case: Case, st: dict[str, Any], sal: Mapping[int, int | None]) ->
             "unknown: only an end-of-season 2026 payroll scrape exists, not a cutoff-day payroll"
         ),
         "carried_cbt_status": "unknown",
-        "cbt_threshold_usd": 197_000_000,
+        "cbt_threshold_usd": threshold.threshold_usd,
+        "tax_headroom_break_even_usd": buyer_now["tax_payroll_delta_usd"],
+        "tax_headroom_note": (
+            "room under the threshold at which the deal adds no tax this season; below it, tax "
+            "on the overage at the carried rate (unknown) and a possible lost reset next season"
+            + (
+                "; excludes surrendered players with unknown salary, so it is an upper bound"
+                if unknown
+                else ""
+            )
+        ),
         "note": (
             "cash_delta excludes any player listed in players_without_known_salary, and "
             "surrendered players' salaries after the deal season are unknown, so seasons after "
@@ -560,43 +790,61 @@ def retrospective(conn: duckdb.DuckDBPyConnection, case: Case) -> list[dict[str,
 def ceiling_block(
     case: Case, alloc: dict[str, Any], fut: dict[str, Any], price: dict[str, Any]
 ) -> dict[str, Any]:
-    """Conditional ceiling in innings, runs, wins, control years and comparable-price units."""
+    """Conditional ceiling: this season's innings, runs and wins; later seasons apart.
+
+    Break-even weights divide price by this season's wins only. The room for a second prospect
+    at weight w is the minimum, over standing pat and the hypothetical cheaper starter (priced at
+    p10), of w x (target wins - alternative wins) - (target price - alternative price).
+    ``price`` carries the decision quantiles p10/p50/p90 (None when unpriced).
+    """
     sc = alloc["target_scenarios"]
+    n_g = fut.get("seasons_guaranteed", 0)
+    n_c = fut.get("seasons_controlled", 0)
     unit = {}
     for s in ("low", "mid", "high"):
         now = sc[s]["runs_saved"]
-        later = next((x["runs_saved"] for x in fut["per_season"] if x["scenario"] == s), 0.0)
+        per = next((x["runs_saved"] for x in fut["per_season"] if x["scenario"] == s), 0.0)
         unit[s] = {
             "innings_now": sc[s]["innings"][case.player_name],
             "runs_now": now,
             "wins_now": round(now / staff.RUNS_PER_WIN, 3),
-            "runs_future_guaranteed": later,
-            "wins_total": round((now + later) / staff.RUNS_PER_WIN, 3),
+            "runs_future_guaranteed": round(per * n_g, 3),
+            "wins_future_guaranteed": round(per * n_g / staff.RUNS_PER_WIN, 3),
+            "runs_future_controlled_not_guaranteed": round(per * n_c, 3),
+            "wins_future_controlled_not_guaranteed": round(per * n_c / staff.RUNS_PER_WIN, 3),
         }
-    mid = unit["mid"]["wins_total"]
-    p = price.get("p50")
-    cheap = alloc["cheaper_hypothetical"]["runs_saved"] / staff.RUNS_PER_WIN
+    mid = unit["mid"]["wins_now"]
+    p, p10 = price.get("p50"), price.get("p10")
+    cheap = round(alloc["cheaper_hypothetical"]["runs_saved"] / staff.RUNS_PER_WIN, 3)
     out: dict[str, Any] = {
         "by_workload": unit,
-        "control_seasons_guaranteed_after_deal_season": case.guaranteed_control_seasons_after,
+        "control_seasons_guaranteed_after_deal_season": n_g,
+        "control_seasons_not_guaranteed_after_deal_season": n_c,
+        "option_seasons_terms_unknown": fut.get("option_seasons_terms_unknown", []),
         "ceiling_surrendered_rights_war_h2_at_weight_1": mid,
-        "market_p10_p50_p90": [price.get("p10"), price.get("p50"), price.get("p90")],
+        "price_basis": price.get("basis"),
+        "market_p10_p50_p90": [p10, p, price.get("p90")],
         "market_p50_without_closest": price.get("p50_without_closest"),
         "weight_note": (
-            "weight 1 prices one win now as one WAR of surrendered rights over three seasons, "
-            "undiscounted, no playoff leverage; ownership must supply the real exchange rate"
+            "weight w prices one win this season as w WAR of surrendered rights over three "
+            "seasons, undiscounted, no playoff leverage; ownership must supply the real rate. "
+            "Later seasons' wins are reported apart and are not in the weight"
         ),
-        "status": "hypothetical" if p is None else "inferred",
+        "status": "unpriced" if p is None else "conditional",
+        "cheaper_hypothetical_wins_now": cheap,
     }
-    out["cheaper_hypothetical_wins_now"] = round(cheap, 3)
-    p10 = price.get("p10")
     if p is not None and mid > 0:
         out["break_even_weight_vs_stand_pat"] = round(p / mid, 2)
         out["clears_ceiling_at_p50_weight_1"] = bool(p <= mid)
     if p is not None and p10 is not None:
         if mid > cheap:
             out["break_even_weight_vs_cheaper"] = round((p - p10) / (mid - cheap), 2)
-        out["second_prospect_max_added_war_by_weight"] = {
-            str(w): round(w * (mid - cheap) - (p - p10), 3) for w in (1, 2, 3, 4)
-        }
+        alts = {"stand_pat": (0.0, 0.0), "cheaper_hypothetical": (cheap, p10)}
+        room, bind = {}, {}
+        for w in (1, 2, 3, 4):
+            vals = {k: w * (mid - wb) - (p - pb) for k, (wb, pb) in alts.items()}
+            k = min(vals, key=lambda x: vals[x])
+            room[str(w)], bind[str(w)] = round(vals[k], 3), k
+        out["second_prospect_max_added_war_by_weight"] = room
+        out["second_prospect_binding_alternative_by_weight"] = bind
     return out

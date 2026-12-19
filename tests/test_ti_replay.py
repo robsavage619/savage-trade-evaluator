@@ -58,3 +58,106 @@ def test_ceiling_break_even_weights() -> None:
     assert c["break_even_weight_vs_stand_pat"] == 2.0
     assert c["break_even_weight_vs_cheaper"] == 2.0  # (1.0 - 0.2) / (0.5 - 0.1)
     assert c["second_prospect_max_added_war_by_weight"]["2"] == 0.0
+
+
+# --- replay fixes, run ti-20261216-1 agent 3 audit (AUDIT.md items 4, 7, 16, 18, 23, 24) ---
+
+from savage_trade_evaluator.replay.cases import ARCHER, PEREZ  # noqa: E402
+
+
+def _alloc(now_runs: float, cheap_runs: float, name: str) -> dict:
+    return {
+        "target_scenarios": {
+            s: {"runs_saved": now_runs, "innings": {name: 60.0}} for s in ("low", "mid", "high")
+        },
+        "cheaper_hypothetical": {"runs_saved": cheap_runs},
+    }
+
+
+def test_break_even_uses_this_seasons_wins_and_reports_future_apart() -> None:
+    fut = {
+        "per_season": [{"scenario": s, "runs_saved": 4.0} for s in ("low", "mid", "high")],
+        "seasons_guaranteed": 1,
+        "seasons_controlled": 0,
+    }
+    price = {"p10": 0.1, "p50": 0.5, "p90": 0.7, "p50_without_closest": 0.5}
+    c = run.ceiling_block(ARCHER, _alloc(1.0, 0.5, ARCHER.player_name), fut, price)
+    assert c["by_workload"]["mid"]["wins_now"] == 0.1
+    assert c["by_workload"]["mid"]["wins_future_guaranteed"] == 0.4
+    assert c["break_even_weight_vs_stand_pat"] == 5.0  # 0.5 / 0.1, not 0.5 / 0.5
+
+
+def test_concession_is_bounded_by_standing_pat_too() -> None:
+    fut = {"per_season": [], "seasons_guaranteed": 0, "seasons_controlled": 0}
+    price = {"p10": 0.25, "p50": 0.7, "p90": 1.6, "p50_without_closest": 0.7}
+    c = run.ceiling_block(HAPP, _alloc(3.3, 0.6, HAPP.player_name), fut, price)
+    room = c["second_prospect_max_added_war_by_weight"]["1"]
+    assert room == pytest.approx(round(0.33 - 0.7, 3))  # stand pat binds, not the cheaper arm
+    assert c["second_prospect_binding_alternative_by_weight"]["1"] == "stand_pat"
+
+
+def test_unpriced_case_has_no_break_even() -> None:
+    fut = {"per_season": [], "seasons_guaranteed": 0, "seasons_controlled": 0}
+    c = run.ceiling_block(
+        HAPP, _alloc(3.3, 0.6, HAPP.player_name), fut, {"p10": None, "p50": None, "p90": None}
+    )
+    assert "break_even_weight_vs_stand_pat" not in c
+    assert c["status"] == "unpriced"
+
+
+def test_consent_without_record_is_unknown_and_ten_and_five_is_derived() -> None:
+    st = {"record_before_cutoff": {"played": 100}}
+    r = run.rules_block(HAPP, st)
+    assert r["transaction"]["actual_shape"]["status"] == "unknown"
+    assert any("no_trade_clause" in x for x in r["transaction"]["actual_shape"]["reasons"])
+    assert r["ten_and_five"]["status"] == "not_applicable"  # 9.05 years of service
+
+
+def test_dated_deadline_blocks_the_day_after() -> None:
+    assert PEREZ.deadline == "2024-07-30"
+    late = run.transaction_verdict(PEREZ, as_of="2024-07-31", incoming=1, outgoing=1)
+    assert late["status"] == "blocked"
+
+
+def test_perez_prior_offer_leaves_seller_no_pick_and_control_ends_2024() -> None:
+    r = run.rules_block(PEREZ, {"record_before_cutoff": {"played": 108}})
+    assert r["qualifying_offer"]["seller_keeps"]["eligible"] is False
+    assert r["rights_projection"]["control_through"] == 2024
+    assert r["ten_and_five"]["status"] == "not_applicable"  # joined Pittsburgh in 2024
+
+
+def test_injured_list_long_stint_counts_as_open_but_flagged() -> None:
+    rows = [
+        (1, "2018-04-15", "2021-05-29"),  # real season-ending stint, implausible activation
+        (2, "2018-05-01", "2018-06-01"),  # closed before the cutoff
+        (3, "2018-07-01", None),  # open
+        (4, "2018-06-01", "2018-04-30"),  # activation before placement: unusable
+    ]
+    open_, unreliable = D.open_il(rows, "2018-07-25")
+    assert open_ == {1, 3} and unreliable == {1}
+
+
+def test_arbitration_control_is_counted_not_zero() -> None:
+    from savage_trade_evaluator.replay.cases import ANDRIESE
+
+    seasons = run.control_seasons(ANDRIESE, control_through=2021)
+    assert seasons == {"guaranteed": 0, "controlled_not_guaranteed": 3}
+
+
+def test_class_baseline_median_count_and_leave_one_out() -> None:
+    pool = pd.DataFrame(
+        {
+            "price_war": [0.1, 0.5, 0.9, 2.0, 5.0, 0.3],
+            "is_rental": [True, True, True, True, False, True],
+            "pitcher_share": [1.0, 1.0, 1.0, 1.0, 1.0, 0.0],
+        }
+    )
+    b = run.class_baseline(pool, is_rental=True)
+    assert b["n"] == 4 and b["p50"] == pytest.approx(0.7)
+    assert b["loo_p50_min"] == pytest.approx(0.5) and b["loo_p50_max"] == pytest.approx(0.9)
+
+
+def test_tax_headroom_break_even_is_the_added_tax_payroll() -> None:
+    e = run.econ_block(HAPP, ("2018-03-29", "2018-09-30"), {641856: 545_000, 592273: 621_900})
+    assert e["tax_headroom_break_even_usd"] == 3_844_003
+    assert e["cbt_threshold_usd"] == 197_000_000

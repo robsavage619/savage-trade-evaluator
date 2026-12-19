@@ -1553,6 +1553,81 @@ _r.update(
 )
 
 
+def _fix(rid: str, *, note: str, caveat: bool = False, **upd) -> None:
+    """Apply an audit correction to a row and keep the reason in its notes."""
+    r = {x["rule_id"]: x for x in ROWS}[rid]
+    r.update(upd)
+    r["notes"] = (r["notes"] + " " + note).strip()
+    if caveat and "audit_caveat" not in r["quality_flags"]:
+        r["quality_flags"] = [*r["quality_flags"], "audit_caveat"]
+
+
+# Stream-4 audit against the saved agreement text and an OCR pass of the scans (2026-12-18).
+_fix(
+    "R-2006-TYPEAB",
+    effective_date="2006-12-20",
+    effective_season=2007,
+    prec="day",
+    note="Audit: the 20/40 percent split and A/B-only ladder start with the 2007-11 agreement (effective 2006-12-20), "
+    "signing deadline Dec 1. The 2002-06 text and the 1990-93 scan (OCR) use Types A/B/C at 30/50/60% with a Dec 7 deadline.",
+)
+_fix(
+    "R-2022-CBT-ALLOC",
+    provision="Tax payroll allocation in a trade: the 2022-26 agreement adds an assignee AAV recalculation and an assignor net over/undercharge true-up; allocation by days and the cash rules predate it",
+    note="Audit: allocation by days (assignor through the assignment date, assignee from the next day) is already in the "
+    "2007-11, 2012-16 and 2017-21 texts. The strings Net Undercharge, Net Overcharge and AAV recalculation appear only in 2022-26 "
+    "(Art. XXIII(C)(2)(b)). Only the true-up and recalculation are a 2022 change, and neither is modeled.",
+    caveat=True,
+)
+_fix(
+    "R-1990-BA",
+    effective_date="1990-01-01",
+    signing_date="1990-03-19",
+    note="Audit (OCR of the scan): dated March 19 1990, provisions effective January 1 1990 unless stated; "
+    "top-17% Super Two 'effective in 1991 and thereafter'; Types A/B/C at 30/50/60%.",
+)
+_fix(
+    "R-UNCH-ARB3",
+    provision="Arbitration at three years of service; Super Two admits the top 17% (effective 1991 through 2011) or 22% (2012 on) of the two-to-three year class with 86 days the prior season; 172 days make a service year (Art. XXI(A)(1))",
+    confidence="medium",
+    note="Audit: 17% appears in the 1990-93 (OCR), 1997-2001, 2002-06 and 2007-11 texts. A 1985 start is not supported by any text read.",
+    caveat=True,
+)
+_fix(
+    "R-UNCH-10-5",
+    confidence="medium",
+    note="Audit: same text in the 1976 and 1990-93 scans (OCR) and in 2002-26; absent from the 1970 OCR text. The 1973 introduction year stays unverified.",
+    caveat=True,
+)
+_fix(
+    "R-2012-POOLS",
+    confidence="low",
+    note="Audit: the cited text says forfeiture reaches picks obtained through assignments and in the lotteries; it does not state that lottery picks are tradable.",
+    caveat=True,
+)
+_fix(
+    "R-2022-PPI",
+    confidence="low",
+    note="Audit: one mention in the text (a pick placed after any PPI selections); 'end of the first round' is inferred.",
+    caveat=True,
+)
+_fix(
+    "R-2003-CBT",
+    note="Audit: clause (d) says third or fourth consecutive time, which conflicts with the 'not consecutive' note above; 2006 has special cases in (b)-(d).",
+    caveat=True,
+)
+_fix(
+    "R-2007-CBT",
+    note="Audit: 2007 starts at 40% for a club over in 2006; a 30% club stays at 30% after one year under and drops to 22.5% after two.",
+    caveat=True,
+)
+_fix(
+    "R-2022-QO",
+    note="Audit: near-identical to 2017-21; the revenue-sharing-payee pick now sits after any Prospect Promotion Incentive selections.",
+    caveat=True,
+)
+
+
 def rows() -> list[dict]:
     """Copies of every timeline row."""
     return [dict(r) for r in ROWS]
