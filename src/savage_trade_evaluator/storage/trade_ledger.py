@@ -32,6 +32,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from savage_trade_evaluator.storage.affiliate_parent import ParentMap, club_of, learn_parent_map
 from savage_trade_evaluator.storage.teams import TEAMS
 
 if TYPE_CHECKING:
@@ -117,12 +118,20 @@ def club_from_name(name: str | None) -> int | None:
     return _NICK_CLUBS.get(n.removesuffix(" organization")) if n else None
 
 
-def map_club(team_id: int | None, team_name: str | None) -> tuple[int | None, str]:
+def map_club(
+    team_id: int | None,
+    team_name: str | None,
+    *,
+    season: int | None = None,
+    parent_map: ParentMap | None = None,
+) -> tuple[int | None, str]:
     """Map a raw team id/name to an MLB club.
+
+    ``parent_map`` is opt-in: with it (and ``season``) an affiliate id resolves to its parent club.
 
     Returns:
         ``(mlb_team_id | None, basis)`` where basis is ``direct``, ``org_pseudo``,
-        ``missing`` or ``non_mlb``.
+        ``affiliate_parent``, ``missing`` or ``non_mlb``.
     """
     if team_id is None:
         return None, "missing"
@@ -132,6 +141,10 @@ def map_club(team_id: int | None, team_name: str | None) -> tuple[int | None, st
         mapped = club_from_name(team_name)
         if mapped is not None:
             return mapped, "org_pseudo"
+    if parent_map and season is not None:
+        parent = club_of(parent_map, MLB_TEAM_IDS, season, team_id)
+        if parent is not None:
+            return parent, "affiliate_parent"
     return None, "non_mlb"
 
 
@@ -312,12 +325,15 @@ def _compat(row_end: int | None, token_end: int | None) -> bool:
     return row_end is None or token_end is None or row_end == token_end
 
 
-def build_event_legs(rows: list[dict[str, Any]], snapshot_id: str) -> list[dict[str, Any]]:
+def build_event_legs(
+    rows: list[dict[str, Any]], snapshot_id: str, parent_map: ParentMap | None = None
+) -> list[dict[str, Any]]:
     """Turn all raw rows of one transaction id into version-1 leg records.
 
     Args:
         rows: Raw ``transactions`` rows for a single ``transaction_id`` (type ``TR``).
         snapshot_id: Snapshot identifier stamped on each record.
+        parent_map: Optional (season, affiliate id) to parent club map; off by default.
 
     Returns:
         Leg dicts (one per raw row, plus text-only legs for assets the rows omit).
@@ -334,8 +350,11 @@ def build_event_legs(rows: list[dict[str, Any]], snapshot_id: str) -> list[dict[
         sentinel = r["player_id"] is not None and r["player_id"] <= 0
         if sentinel:
             r["player_id"] = None
-        fc, fb = map_club(r["from_team_id"], r["from_team_name"])
-        tc, tb = map_club(r["to_team_id"], r["to_team_name"])
+        season = r["date"].year
+        fc, fb = map_club(
+            r["from_team_id"], r["from_team_name"], season=season, parent_map=parent_map
+        )
+        tc, tb = map_club(r["to_team_id"], r["to_team_name"], season=season, parent_map=parent_map)
         legs.append(
             {
                 "event_id": eid,
@@ -604,6 +623,8 @@ def _row_flags(leg: dict[str, Any], row: dict[str, Any]) -> None:
         leg["quality_flags"].append("non_mlb_club_leg")
     if leg["from_club_basis"] == "missing" or leg["to_club_basis"] == "missing":
         leg["quality_flags"].append("club_missing_leg")
+    if "affiliate_parent" in (leg["from_club_basis"], leg["to_club_basis"]):
+        leg["quality_flags"].append("club_via_affiliate_parent")
     if "org_pseudo" in (leg["from_club_basis"], leg["to_club_basis"]):
         leg["quality_flags"].append("org_pseudo_club")
 
@@ -1032,11 +1053,13 @@ def snapshot_id_of(path: Path) -> str:
     return h.hexdigest()[:12]
 
 
-def build_ledger(raw: dict[int, list[dict[str, Any]]], snapshot_id: str) -> list[dict[str, Any]]:
+def build_ledger(
+    raw: dict[int, list[dict[str, Any]]], snapshot_id: str, parent_map: ParentMap | None = None
+) -> list[dict[str, Any]]:
     """All version-1 legs for every raw transaction id."""
     legs: list[dict[str, Any]] = []
     for rows in raw.values():
-        legs.extend(build_event_legs(rows, snapshot_id))
+        legs.extend(build_event_legs(rows, snapshot_id, parent_map))
     return legs
 
 
@@ -1055,7 +1078,7 @@ def _write_csv(path: Path, records: list[dict[str, Any]]) -> None:
         writer.writerows(records)
 
 
-def run(snapshot: Path, out_dir: Path) -> dict[str, Any]:
+def run(snapshot: Path, out_dir: Path, use_parent_map: bool = False) -> dict[str, Any]:
     """Build the ledger from a read-only snapshot and write every artifact to ``out_dir``."""
     import duckdb
 
@@ -1064,9 +1087,10 @@ def run(snapshot: Path, out_dir: Path) -> dict[str, Any]:
     conn = duckdb.connect(str(snapshot), read_only=True)
     try:
         raw = load_raw(conn)
+        pmap = learn_parent_map(conn) if use_parent_map else None
     finally:
         conn.close()
-    legs = build_ledger(raw, sid)
+    legs = build_ledger(raw, sid, pmap)
     events = assemble(visible_legs(legs, "9999-12-31"))
     raw_rows = {eid: len(rows) for eid, rows in raw.items()}
     table = reconcile_by_year(events, raw_rows)
