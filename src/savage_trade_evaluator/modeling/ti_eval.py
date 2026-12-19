@@ -26,9 +26,7 @@ def calibration_bins(p: np.ndarray, y: np.ndarray, n_bins: int = 5) -> list[dict
     out = []
     for idx in np.array_split(order, n_bins):
         if len(idx):
-            out.append(
-                {"n": len(idx), "mean_p": float(p[idx].mean()), "obs": float(y[idx].mean())}
-            )
+            out.append({"n": len(idx), "mean_p": float(p[idx].mean()), "obs": float(y[idx].mean())})
     return out
 
 

@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import duckdb
 import httpx
 import pytest
 
 from savage_trade_evaluator.ingest import spotrac
+
+
+@pytest.fixture(autouse=True)
+def _memory_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(spotrac.db, "connect", lambda *a, **k: duckdb.connect(":memory:"))
 
 
 def _client(statuses: list[int]) -> tuple[httpx.Client, list[int]]:
