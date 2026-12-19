@@ -149,6 +149,7 @@ def deals_for_year(
                 reason = reason or f"surrendered_legs_unresolved:{n_bad}"
             price = None if reason else float(sur["value"].sum())
             d0 = ev["date"].min()
+            deadline, deadline_fallback = ti_price.deadline_for(int(d0.year))
             sal = ah["salary_usd"]
             mature = y + H <= LAST_FINAL
             rows.append(
@@ -164,7 +165,8 @@ def deals_for_year(
                     "acq_war": float(ah["e_war"].sum()) if len(ah) else np.nan,
                     "control_left_max": float(ah["control_left"].max()) if len(ah) else np.nan,
                     "pitcher_share": float(ah["is_pitcher"].mean()) if len(ah) else np.nan,
-                    "deadline_gap_days": float(ti_price.deadline_gap_days(d0)),
+                    "deadline_gap_days": float(ti_price.deadline_gap_days(d0, deadline)),
+                    "deadline_fallback_july_31": deadline_fallback,
                     "acq_salary_usd": float(sal.sum()) if sal.notna().any() else np.nan,
                     "acq_il": float(ah["on_il"].max()) if len(ah) else np.nan,
                     "is_rental": bool(

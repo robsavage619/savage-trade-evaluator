@@ -397,8 +397,8 @@ def _section_price(rec: dict[str, Any]) -> list[str]:
         f"{cov['full_sample_reference']}.",
         "",
         f"Comparable-deal sensitivity (not the price). Target dims: {dims} (control from B; the "
-        "pool uses C's seasons-played proxy, so the scales differ; C measures deadline_gap_days "
-        "from July 31 in every season, so a deal on a July 30 deadline reads -1).",
+        "pool uses C's seasons-played proxy, so the scales differ; deadline_gap_days is "
+        "measured from each season's dated deadline).",
         "| Closest comparables (pre-cutoff) | Date | Distance | Price | Rental |",
         "|---|---|---:|---:|---|",
     ]
