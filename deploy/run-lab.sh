@@ -78,8 +78,15 @@ else
 fi
 AGENT="uv run --project $REPO python $REPO/scripts/lab_agent.py"
 
+doy=$(date +%j | sed 's/^0*//')
 areas=(talent_aging club_context contracts_prospects)
-area=${areas[$(( $(date +%j | sed 's/^0*//') % 3 + 1 ))]}
+area=${areas[$(( doy % 3 + 1 ))]}
+# Every third day is a detour pass (any area), so about a third of passes chase a long shot.
+if (( (doy / 3) % 3 == 0 )); then
+  detour="Today is a detour pass: spend it on the lowest-odds idea from your three observations, chosen for how much one cheap query could teach, and let it replace your first question. If it fails, file the specific failure and what new evidence would reopen it."
+else
+  detour="Today is a normal pass; keep the long shot as a HUNCH if it is worth keeping."
+fi
 
 run_agent() {  # run_agent <model> <prompt file> <allowed commands...>
   local model=$1 prompt=$2; shift 2
@@ -87,7 +94,7 @@ run_agent() {  # run_agent <model> <prompt file> <allowed commands...>
   for c in "$@"; do allowed="$allowed,Bash($AGENT $c)"; done
   # The charter and protocol go in the prompt itself: the first dry run's specialist
   # looked for them by repo path, outside the sandbox, and worked without them.
-  local text="$(sed -e "s#__AREA__#$area#g" -e "s#__AGENT__#$AGENT#g" "$REPO/deploy/jobs/$prompt")
+  local text="$(sed -e "s#__AREA__#$area#g" -e "s#__AGENT__#$AGENT#g" -e "s#__DETOUR__#$detour#g" "$REPO/deploy/jobs/$prompt")
 
 ---- docs/lab/CHARTER.md (already loaded; no need to read it) ----
 $(cat "$REPO/docs/lab/CHARTER.md")

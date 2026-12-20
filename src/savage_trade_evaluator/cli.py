@@ -2089,7 +2089,7 @@ def lab_query(sql: str = typer.Argument(..., help="One SELECT against lab.db."))
     from savage_trade_evaluator import lab
 
     try:
-        typer.echo(lab.query(sql).to_string(max_colwidth=60))
+        typer.echo(lab.render(lab.query(sql)))
     except (ValueError, duckdb.Error) as exc:
         typer.echo(f"query failed: {exc}", err=True)
         raise typer.Exit(1) from exc

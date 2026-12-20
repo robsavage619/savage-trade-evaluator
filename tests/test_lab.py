@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import os
+import shutil
+import subprocess
+from pathlib import Path
 
 import duckdb
 import pytest
@@ -10,8 +13,7 @@ import pytest
 from savage_trade_evaluator import lab
 from savage_trade_evaluator.modeling import registry
 
-if TYPE_CHECKING:
-    from pathlib import Path
+REPO = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -128,3 +130,50 @@ def test_reading_is_baseball_only_and_never_the_lab_results(tmp_path: Path) -> N
         ]
     )
     assert sorted(p.stem for p in (tmp_path / "reading").glob("*.md")) == picked
+
+
+def test_a_cut_off_result_says_so(snapshot: Path) -> None:
+    full = lab.query("SELECT * FROM range(200)", snapshot)
+    assert len(full) == 200 and not full.attrs["truncated"]
+    assert "cut at" not in lab.render(full)
+    cut = lab.query("SELECT * FROM range(201)", snapshot)
+    assert len(cut) == 200 and cut.attrs["truncated"]
+    assert "cut at 200 rows" in lab.render(cut)
+
+
+def _run_lab_head() -> str:
+    """The lines of run-lab.sh that pick today's area and detour, ready to run under zsh."""
+    text = (REPO / "deploy" / "run-lab.sh").read_text()
+    start = text.index("doy=$(")
+    end = text.index("run_agent()")
+    return text[start:end]
+
+
+@pytest.mark.skipif(shutil.which("zsh") is None, reason="run-lab.sh runs under zsh")
+def test_a_third_of_passes_are_detours_in_every_area() -> None:
+    head = _run_lab_head().replace("$(date +%j | sed 's/^0*//')", "$DOY")
+    seen: dict[str, int] = {}
+    total = 0
+    for doy in range(1, 367):
+        out = subprocess.run(
+            ["zsh", "-c", head + 'print -r -- "$area|$detour"'],
+            env={"DOY": str(doy), "PATH": os.environ["PATH"]},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        area, detour = out.strip().split("|", 1)
+        total += 1
+        if detour.startswith("Today is a detour pass"):
+            seen[area] = seen.get(area, 0) + 1
+    assert set(seen) == set(registry.AREAS)
+    assert 0.30 < sum(seen.values()) / total < 0.37
+
+
+def test_the_specialist_prompt_carries_the_curiosity_pass() -> None:
+    prompt = (REPO / "deploy" / "jobs" / "lab-specialist.md").read_text()
+    for needle in ("Curiosity pass", "HUNCH:", "where nothing should happen", "__DETOUR__"):
+        assert needle in prompt
+    sed = (REPO / "deploy" / "run-lab.sh").read_text()
+    assert "s#__DETOUR__#$detour#g" in sed
+    assert not any(ch in _run_lab_head().split("detour=", 1)[1].split("fi")[0] for ch in "#&")

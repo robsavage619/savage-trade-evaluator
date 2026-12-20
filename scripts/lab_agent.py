@@ -58,7 +58,7 @@ def main(argv: list[str]) -> int:
         return 0
     if args.cmd == "query":
         try:
-            sys.stdout.write(lab.query(args.sql).to_string(max_colwidth=60) + "\n")
+            sys.stdout.write(lab.render(lab.query(args.sql)) + "\n")
         except (ValueError, duckdb.Error) as exc:
             sys.stderr.write(f"query failed: {exc}\n")
             return 1

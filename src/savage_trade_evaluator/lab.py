@@ -156,6 +156,8 @@ _READ_ONLY = re.compile(r"^\s*(select|with|describe|show|summarize)\b", re.IGNOR
 def query(sql: str, path: Path = LAB_PATH) -> pd.DataFrame:
     """Run one read-only statement against ``lab.db``; at most ``QUERY_ROW_CAP`` rows.
 
+    ``attrs["truncated"]`` is True when more rows matched than were returned.
+
     Raises:
         ValueError: If the statement is not a single SELECT-style query.
     """
@@ -166,4 +168,18 @@ def query(sql: str, path: Path = LAB_PATH) -> pd.DataFrame:
     with duckdb.connect(
         str(path), read_only=True, config={"enable_external_access": False}
     ) as conn:
-        return conn.execute(f"SELECT * FROM ({sql.strip().rstrip(';')}) LIMIT {QUERY_ROW_CAP}").df()
+        df = conn.execute(
+            f"SELECT * FROM ({sql.strip().rstrip(';')}) LIMIT {QUERY_ROW_CAP + 1}"
+        ).df()
+    cut = len(df) > QUERY_ROW_CAP
+    df = df.head(QUERY_ROW_CAP)
+    df.attrs["truncated"] = cut
+    return df
+
+
+def render(df: pd.DataFrame) -> str:
+    """Text for an agent, with a line saying so when the result was cut at the row cap."""
+    text = df.to_string(max_colwidth=60)
+    if df.attrs.get("truncated"):
+        text += f"\n[cut at {QUERY_ROW_CAP} rows: more rows matched; aggregate in SQL]"
+    return text
