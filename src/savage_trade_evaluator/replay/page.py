@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from savage_trade_evaluator.replay.staff import RUNS_PER_WIN
+
 LABELS = (
     "Labels: **[actual]** reporting, **[inferred]** valuation from pre-cutoff data, "
     "**[hypothetical]** invented proposal."
@@ -314,8 +316,8 @@ def _scale_note(rec: dict[str, Any]) -> str:
 
 def _break_even_table(rec: dict[str, Any]) -> list[str]:
     ce, pr = rec["ceiling"], rec["price"]
-    wins = ce["by_workload"]["mid"]["wins_now"]
-    cheap = ce["cheaper_hypothetical_wins_now"]
+    wins = ce["wins_now_exact"]
+    cheap = ce["cheaper_hypothetical_wins_now_exact"]
     d10, d50, d90 = ce["market_p10_p50_p90"]
     floor = d10
     on_baseline = pr["target_is_rental"]
@@ -340,6 +342,12 @@ def _break_even_table(rec: dict[str, Any]) -> list[str]:
         ok = floor is not None and wins > cheap and price >= floor
         vs = f"{(price - floor) / (wins - cheap):.2f}" if ok else "n/a"
         out.append(f"| {label} | {price:.2f} | {pat} | {vs} |")
+    gap = (wins - cheap) * RUNS_PER_WIN
+    if gap > 0:
+        out.append(
+            f"The vs-cheaper column rests on a {gap:.3f}-run gap between the target and the "
+            "cheaper starter over the rest of the season, so small input changes move it a lot."
+        )
     return out
 
 
@@ -358,18 +366,19 @@ def _what_would_price_it(rec: dict[str, Any]) -> list[str]:
         + (
             "be same-class: "
             + (
-                "there are no more priced same-class deals than that, so missing prices are "
-                "the binding gap. "
-                if dg["class_deals_priced"] <= dg["need_matched_of_10"]
-                else "enough priced same-class deals exist, but the nearest deals by distance are "
-                "generic ones, so the matching rule, not missing prices alone, leaves it "
-                "unpriced. "
+                "there are fewer priced same-class deals than that, so missing prices are the "
+                "binding gap. "
+                if dg["class_deals_priced"] < dg["need_matched_of_10"]
+                else f"enough priced same-class deals exist in count, but only "
+                f"{pr['n_matched_comparables']} of the 10 nearest by distance are same-class, so "
+                "the matching rule binds. "
             )
         )
         + f"Of the {dg['class_deals_before_cutoff'] - dg['class_deals_priced']} unpriced, "
-        f"{dg['class_unpriced_leg_has_no_grade']} surrendered a player with no MLB history and "
-        f"no prospect grade, {dg['class_unpriced_all_legs_graded_no_map']} surrendered only "
-        f"graded prospects that no tier map can price at this cutoff, and "
+        f"{dg['class_unpriced_leg_has_no_grade']} surrendered a player with no MLB season "
+        "before the deal year and no prospect grade, "
+        f"{dg['class_unpriced_all_legs_graded_no_map']} surrendered only "
+        f"graded prospects that no tier map could price at that deal's own cutoff, and "
         f"{dg['class_unpriced_no_player_surrendered']} surrendered no player (cash or a player "
         "to be named later, unknown). "
         + (

@@ -430,22 +430,25 @@ def coverage_before_cutoff(
     }
 
 
-def _leg_reason(leg: dict[str, Any], tier_map: dict[str, float], boards: list[int] | None) -> str:
+def _leg_reason(
+    leg: dict[str, Any], tier_map: dict[str, float], boards: list[int] | None, year: int
+) -> str:
     """Why one surrendered leg has no value, or how it was valued."""
     if leg["value"] is not None:
         return f"valued {leg['value']:.2f} WAR via {leg['value_src']}"
     if leg["has_mlb_history"]:
         return "has MLB history but the leg model gave no value"
+    seasons = f"no MLB season before {year}"
     if leg["fv"] is None:
         span = "" if not boards else f" (boards in the snapshot: {boards[0]} to {boards[1]})"
-        return f"no MLB history and no grade on the {leg['board_season']} board{span}"
+        return f"{seasons} and no grade on the {leg['board_season']} board{span}"
     if not tier_map:
         return (
-            f"no MLB history; graded FV {leg['fv']:.0f} on the {leg['board_season']} board, but "
+            f"{seasons}; graded FV {leg['fv']:.0f} on the {leg['board_season']} board, but "
             "no prospect-tier map exists at the cutoff (a map needs boards whose three-season "
             "outcome window was final on January 1)"
         )
-    return f"no MLB history; graded FV {leg['fv']:.0f} but the tier map has no matching bucket"
+    return f"{seasons}; graded FV {leg['fv']:.0f} but the tier map has no matching bucket"
 
 
 def unpriced_diagnosis(
@@ -483,7 +486,7 @@ def unpriced_diagnosis(
         {
             "player_id": g["player_id"],
             "name": g["name"],
-            "reason": _leg_reason(g, tier_map, boards),
+            "reason": _leg_reason(g, tier_map, boards, when.year),
         }
         for g in ctx.get("surrendered_legs", [])
     ]
@@ -923,20 +926,21 @@ def ceiling_block(
             "runs_future_controlled_not_guaranteed": round(per * n_c, 3),
             "wins_future_controlled_not_guaranteed": round(per * n_c / staff.RUNS_PER_WIN, 3),
         }
-    mid = unit["mid"]["wins_now"]
+    # exact, not the 3-decimal wins_now: a small wins gap divided into a price skews otherwise
+    mid = sc["mid"]["runs_saved"] / staff.RUNS_PER_WIN
     degenerate = unit["mid"]["innings_now"] == 0
     if degenerate:
         for u in unit.values():
             for k in [k for k in u if "future" in k]:
                 u[k] = None
     p, p10 = price.get("p50"), price.get("p10")
-    cheap = round(alloc["cheaper_hypothetical"]["runs_saved"] / staff.RUNS_PER_WIN, 3)
+    cheap = alloc["cheaper_hypothetical"]["runs_saved"] / staff.RUNS_PER_WIN
     out: dict[str, Any] = {
         "by_workload": unit,
         "control_seasons_guaranteed_after_deal_season": n_g,
         "control_seasons_not_guaranteed_after_deal_season": n_c,
         "option_seasons_terms_unknown": fut.get("option_seasons_terms_unknown", []),
-        "ceiling_surrendered_rights_war_h2_at_weight_1": None if degenerate else mid,
+        "ceiling_surrendered_rights_war_h2_at_weight_1": None if degenerate else round(mid, 3),
         "degenerate_zero_innings": degenerate,
         "price_basis": price.get("basis"),
         "market_p10_p50_p90": [p10, p, price.get("p90")],
@@ -947,7 +951,9 @@ def ceiling_block(
             "Later seasons' wins are reported apart and are not in the weight"
         ),
         "status": "unpriced" if p is None else "conditional",
-        "cheaper_hypothetical_wins_now": cheap,
+        "cheaper_hypothetical_wins_now": round(cheap, 3),
+        "wins_now_exact": mid,
+        "cheaper_hypothetical_wins_now_exact": cheap,
     }
     if p is not None and mid > 0:
         out["break_even_weight_vs_stand_pat"] = round(p / mid, 2)

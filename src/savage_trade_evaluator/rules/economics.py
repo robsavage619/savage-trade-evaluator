@@ -162,7 +162,7 @@ def _true_up(c: Contract, deal_season: int, f: float) -> tuple[dict[int, float],
         mine = 1.0 - f
         tot = mine + c.seasons_with_assignor_before
         if tot <= 0:
-            return {}, {}
+            return {}, {"kind": "net_overcharge_no_assignor_seasons", "net_usd": over}
         now = over * mine / tot
         return {deal_season: -now}, {
             "kind": "net_overcharge",
@@ -206,14 +206,16 @@ def _tax_delta(
         else:
             delta -= c.aav_usd * g
             paid += ret
-            if modern and multi_year:
+            if modern:
                 adj, step = _true_up(c, deal_season, f)
-                if not step:
-                    flags.append("net_over_undercharge_inputs_missing")
-                else:
+                if step:
                     delta += adj.get(y, 0.0)
                     if y == deal_season:
                         steps.append({"player_id": c.player_id, **step})
+                    if step["kind"] == "net_overcharge_no_assignor_seasons":
+                        flags.append("net_overcharge_no_assignor_seasons")
+                elif multi_year or c.end_season > deal_season or c.seasons_with_assignor_before:
+                    flags.append("net_over_undercharge_inputs_missing")
     for leg in alt.cash_legs:
         amt = leg.usd.get(y, 0)
         paid += amt if club == leg.from_club else 0

@@ -624,3 +624,43 @@ def test_neither_step_applies_before_the_2022_agreement_and_nothing_is_flagged()
     assert b[2026]["tax_payroll_delta_usd"] == 10 * M  # AAV 20M x 0.5, no recalculation
     assert b[2026]["flags"] == [] or all("aav" not in f for f in b[2026]["flags"])
     assert not any("net_over" in f for f in s[2026]["flags"])
+
+
+def _final_year(f: float, **kw):
+    c = Contract(7, {2026: 30 * M}, aav_usd=20 * M, end_season=2026, **kw)
+    alt = Alternative("final", moves=(Move(c, from_club=10, to_club=20),))
+    recs = economics(
+        alt, _clubs(), event_id=None, deal_season=2026, as_of=NOW, fraction_remaining=f
+    )
+    return next(e for e in recs if e["club"] == 10)
+
+
+def test_true_up_applies_to_the_final_year_of_a_multi_year_contract():
+    # Art. XXIII(C)(2)(b)(i)(B). Final year, 40% left. Net Undercharge 30 - 22 = 8M; the only
+    # remaining guaranteed year is the current one (weight 0.4 of 0.4), so all 8M lands now:
+    # -(20 x 0.4) + 8 = 0.
+    under = _final_year(0.4, paid_by_assignor_usd=30 * M, allocated_to_assignor_usd=22 * M)
+    assert under["tax_payroll_delta_usd"] == 0
+    # Net Overcharge 30 - 20 = 10M over 2 earlier seasons + 0.6 of this one: 10 x 0.6 / 2.6 =
+    # 2.3077M deducted now: -8 - 2.3077 = -10.3077M.
+    over = _final_year(
+        0.4,
+        paid_by_assignor_usd=20 * M,
+        allocated_to_assignor_usd=30 * M,
+        seasons_with_assignor_before=2,
+    )
+    assert over["tax_payroll_delta_usd"] == pytest.approx(-10.3077 * M, abs=100)
+    assert "net_over_undercharge_inputs_missing" not in over["flags"]
+
+
+def test_final_year_without_true_up_inputs_is_flagged_only_when_known_multi_year():
+    plain = _final_year(0.4)
+    assert "net_over_undercharge_inputs_missing" not in plain["flags"]  # a one-year deal
+    known = _final_year(0.4, seasons_with_assignor_before=2)
+    assert "net_over_undercharge_inputs_missing" in known["flags"]
+
+
+def test_overcharge_with_no_assignor_seasons_gets_its_own_flag():
+    r = _final_year(1.0, paid_by_assignor_usd=20 * M, allocated_to_assignor_usd=30 * M)
+    assert "net_overcharge_no_assignor_seasons" in r["flags"]
+    assert "net_over_undercharge_inputs_missing" not in r["flags"]
