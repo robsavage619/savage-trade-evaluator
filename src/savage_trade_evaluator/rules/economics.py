@@ -11,8 +11,21 @@ Tax payroll follows Article XXIII(C)(2)(b) of the 2022-26 agreement (same shape 
   * cash not tied to salary is added to the payor's payroll (a deal after the Trade Deadline
     lands in the next Contract Year, so the caller keys it to that season) and gets the same
     capped credit.
-Not modeled, and flagged on the record: the assignor's net overcharge/undercharge true-up and
-the assignee's AAV recalculation for multi-year contracts (pass ``aav_after_assignment_usd``).
+From 2022-03-10 (R-2022-CBT-ALLOC; neither mechanic is in the 2007-11, 2012-16 or 2017-21 text)
+two more steps apply to a traded contract, both in Art. XXIII(C)(2)(b)(i):
+  * A, assignee: the AAV is recalculated as if the contract began the day after the assignment
+    (Art. XXIII(E)(2): the first, partial year counts as the fraction of days left). Computed here
+    from the cash salary by season; exact only when the contract has no signing bonus or deferral.
+    ``aav_after_assignment_usd`` overrides it.
+  * B, assignor: ``paid - allocated`` to date is a Net Undercharge when positive, spread over the
+    remaining guaranteed years (the current year at the fraction of days left) and added to the
+    assignor's payroll. When negative it is a Net Overcharge spread over the seasons spent with the
+    assignor; the current season's share is deducted now, and earlier seasons' shares are reported
+    in ``true_up`` because their tax credit needs those years' payrolls. Needs
+    ``paid_by_assignor_usd`` and ``allocated_to_assignor_usd``; absent, the record is flagged
+    ``net_over_undercharge_inputs_missing``.
+For a deal between seasons, pass the first season the assignee pays as ``deal_season`` with
+``fraction_remaining`` 1.0. Before 2022-03-10 neither step applies and no flag is raised.
 """
 
 from __future__ import annotations
@@ -22,6 +35,8 @@ from dataclasses import dataclass, field
 from savage_trade_evaluator.rules.cbt import cbt_tax
 from savage_trade_evaluator.rules.rights import project_rights
 from savage_trade_evaluator.rules.timeline import RULE_VERSION, SNAPSHOT_ID
+
+TRUE_UP_EFFECTIVE = "2022-03-10"
 
 
 @dataclass(frozen=True)
@@ -36,6 +51,10 @@ class Contract:
     service_days_now: int | None = None
     days_remaining: int | None = None
     aav_after_assignment_usd: int | None = None
+    guaranteed_through: int | None = None
+    paid_by_assignor_usd: int | None = None
+    allocated_to_assignor_usd: int | None = None
+    seasons_with_assignor_before: int = 0
 
 
 @dataclass(frozen=True)
@@ -107,36 +126,99 @@ def _rights(alt: Alternative, club: int, season: int) -> dict:
     }
 
 
+def _remaining_weights(c: Contract, deal_season: int, f: float) -> dict[int, float]:
+    """Days-share weight of each guaranteed season from the assignment on (deal season at ``f``)."""
+    last = c.guaranteed_through
+    return {
+        y: (f if y == deal_season else 1.0)
+        for y in sorted(c.salary_usd)
+        if y >= deal_season and (last is None or y <= last)
+    }
+
+
+def recalculated_aav(c: Contract, deal_season: int, f: float) -> int | None:
+    """AAV as if the contract began the day after the assignment (Art. XXIII(C)(2)(b)(i)(A))."""
+    w = _remaining_weights(c, deal_season, f)
+    if not w or sum(w.values()) == 0:
+        return None
+    return round(sum(c.salary_usd[y] * k for y, k in w.items()) / sum(w.values()))
+
+
+def _true_up(c: Contract, deal_season: int, f: float) -> tuple[dict[int, float], dict]:
+    """Assignor's net over/undercharge: payroll adjustment by season, plus a record of the step.
+
+    Overcharge shares for seasons before the deal season are returned in the record, not applied.
+    """
+    if c.paid_by_assignor_usd is None or c.allocated_to_assignor_usd is None:
+        return {}, {}
+    net = c.paid_by_assignor_usd - c.allocated_to_assignor_usd
+    if net > 0:
+        w = _remaining_weights(c, deal_season, f)
+        tot = sum(w.values())
+        adj = {y: net * k / tot for y, k in w.items()} if tot else {}
+        return adj, {"kind": "net_undercharge", "net_usd": net, "added_by_season_usd": adj}
+    if net < 0:
+        over = -net
+        mine = 1.0 - f
+        tot = mine + c.seasons_with_assignor_before
+        if tot <= 0:
+            return {}, {}
+        now = over * mine / tot
+        return {deal_season: -now}, {
+            "kind": "net_overcharge",
+            "net_usd": over,
+            "deducted_now_usd": now,
+            "prior_seasons_share_usd": over - now,
+            "prior_seasons_share_note": "tax credit needs those seasons' payrolls; not applied",
+        }
+    return {}, {"kind": "none", "net_usd": 0}
+
+
 def _tax_delta(
-    alt: Alternative, club: int, y: int, deal_season: int, f: float
-) -> tuple[float, list[str]]:
+    alt: Alternative, club: int, y: int, deal_season: int, f: float, as_of: str
+) -> tuple[float, list[str], list[dict]]:
     """Change in this club's Actual Club Payroll for season ``y`` under Art. XXIII(C)(2)(b)."""
     g = f if y == deal_season else 1.0
     flags: list[str] = []
+    steps: list[dict] = []
     acquired = paid = received = 0.0
     delta = 0.0
+    modern = as_of >= TRUE_UP_EFFECTIVE
     for m in alt.moves:
-        sal = m.contract.salary_usd.get(y)
+        c = m.contract
+        sal = c.salary_usd.get(y)
         if sal is None or club not in (m.from_club, m.to_club):
             continue
-        multi_year = any(s > deal_season for s in m.contract.salary_usd)
-        if multi_year:
-            flags.append("net_over_undercharge_not_modeled")
+        multi_year = any(s > deal_season for s in c.salary_usd)
         ret = m.retained_usd.get(y, 0) * g
         if club == m.to_club:
-            aav = m.contract.aav_after_assignment_usd or m.contract.aav_usd
-            if multi_year and m.contract.aav_after_assignment_usd is None:
-                flags.append("assignee_aav_recalculation_not_modeled")
+            aav = c.aav_after_assignment_usd or c.aav_usd
+            if modern and c.aav_after_assignment_usd is None:
+                recalc = recalculated_aav(c, deal_season, f)
+                if recalc is not None:
+                    aav = recalc
+                    if multi_year:
+                        flags.append("aav_recalculated_from_cash_by_season")
+                    if multi_year and c.guaranteed_through is None:
+                        flags.append("all_listed_seasons_assumed_guaranteed")
             acquired += aav * g
             received += ret
         else:
-            delta -= m.contract.aav_usd * g
+            delta -= c.aav_usd * g
             paid += ret
+            if modern and multi_year:
+                adj, step = _true_up(c, deal_season, f)
+                if not step:
+                    flags.append("net_over_undercharge_inputs_missing")
+                else:
+                    delta += adj.get(y, 0.0)
+                    if y == deal_season:
+                        steps.append({"player_id": c.player_id, **step})
     for leg in alt.cash_legs:
         amt = leg.usd.get(y, 0)
         paid += amt if club == leg.from_club else 0
         received += amt if club == leg.to_club else 0
-    return delta + acquired + paid - min(received, acquired), flags
+    return delta + acquired + paid - min(received, acquired), flags, steps
 
 
 def economics(
@@ -178,7 +260,9 @@ def economics(
                 amt = leg.usd.get(y, 0)
                 cash += amt if club == leg.from_club else -amt if club == leg.to_club else 0
             cash_delta = round(cash)
-            raw_tax, flags = _tax_delta(alt, club, y, deal_season, fraction_remaining)
+            raw_tax, flags, true_up = _tax_delta(
+                alt, club, y, deal_season, fraction_remaining, as_of
+            )
             tax_delta = round(raw_tax)
             flags = list(dict.fromkeys(flags))
             missing = None
@@ -224,6 +308,7 @@ def economics(
                     "obligations": sorted(
                         {o for m in alt.moves if m.to_club == club for o in m.contract.obligations}
                     ),
+                    "true_up": true_up,
                     "flags": flags,
                     "missing_reason": missing,
                     "known_date": as_of,

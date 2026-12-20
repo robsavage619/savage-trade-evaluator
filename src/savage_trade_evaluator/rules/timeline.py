@@ -1523,7 +1523,7 @@ _prim(
     "2022",
     "Art. XXIII(C)(2)(b): 'allocated to the assignee Club on the following day'",
     missing_reason=None,
-    notes="Assignor net overcharge/undercharge true-up and assignee AAV recalculation are in the text but not modeled in economics.py.",
+    notes="Assignee AAV recalculation and assignor net overcharge/undercharge true-up (pdf p137-138) are modeled in economics.py from 2022-03-10; the true-up needs the assignor's paid and allocated totals, and an overcharge's earlier-season tax credit is reported, not applied.",
 )
 _note(
     "R-2022-DRAFT-LOTTERY",
@@ -1576,7 +1576,7 @@ _fix(
     provision="Tax payroll allocation in a trade: the 2022-26 agreement adds an assignee AAV recalculation and an assignor net over/undercharge true-up; allocation by days and the cash rules predate it",
     note="Audit: allocation by days (assignor through the assignment date, assignee from the next day) is already in the "
     "2007-11, 2012-16 and 2017-21 texts. The strings Net Undercharge, Net Overcharge and AAV recalculation appear only in 2022-26 "
-    "(Art. XXIII(C)(2)(b)). Only the true-up and recalculation are a 2022 change, and neither is modeled.",
+    "(Art. XXIII(C)(2)(b)). Only the true-up and recalculation are a 2022 change; economics.py models both from 2022-03-10.",
     caveat=True,
 )
 _fix(

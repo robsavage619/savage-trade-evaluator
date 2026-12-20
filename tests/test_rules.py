@@ -5,6 +5,8 @@ Arithmetic is worked in the comments so a reader can recompute without the code.
 
 from __future__ import annotations
 
+import pytest
+
 from savage_trade_evaluator.rules import timeline
 from savage_trade_evaluator.rules.cbt import cbt_tax, incremental_cbt
 from savage_trade_evaluator.rules.economics import (
@@ -531,9 +533,9 @@ def test_cash_without_a_player_adds_to_the_payor_only():
     assert (r[10]["tax_payroll_delta_usd"], r[10]["incremental_tax_usd"]) == (3 * M, 1_500_000)
 
 
-def test_multi_year_deal_flags_what_is_not_modeled():
-    # AAV recalculation for the assignee and the assignor's net over/undercharge true-up are in
-    # the text but not modeled. Supplied post-assignment AAV 18M x 0.5 = +9.0M for the buyer.
+def test_supplied_post_assignment_aav_overrides_the_recalculation():
+    # Supplied post-assignment AAV 18M x 0.5 = +9.0M for the buyer; the assignor's true-up inputs
+    # are absent on a 2026 deal, so the seller's record says so instead of staying silent.
     c = Contract(
         7,
         {2026: 20 * M, 2027: 20 * M},
@@ -550,5 +552,75 @@ def test_multi_year_deal_flags_what_is_not_modeled():
         if e["season"] == 2026
     )
     assert r[20]["tax_payroll_delta_usd"] == 9 * M
-    assert "net_over_undercharge_not_modeled" in r[20]["flags"]
-    assert "assignee_aav_recalculation_not_modeled" not in r[20]["flags"]
+    assert "aav_recalculated_from_cash_by_season" not in r[20]["flags"]
+    assert "net_over_undercharge_inputs_missing" in r[10]["flags"]
+
+
+def _three_year(**kw):
+    # Salaries 10, 20, 30 (AAV 20M at signing). Trade with half of 2026 left.
+    return Contract(
+        7, {2026: 10 * M, 2027: 20 * M, 2028: 30 * M}, aav_usd=20 * M, end_season=2028, **kw
+    )
+
+
+def _by_season(club, alt, as_of=NOW):
+    recs = economics(
+        alt, _clubs(), event_id=None, deal_season=2026, as_of=as_of, fraction_remaining=0.5
+    )
+    return {e["season"]: e for e in recs if e["club"] == club}
+
+
+def test_assignee_aav_is_recalculated_from_the_day_after_the_assignment():
+    # Art. XXIII(C)(2)(b)(i)(A) with E(2): (10 x 0.5 + 20 + 30) / (0.5 + 1 + 1) = 22.0M.
+    # Buyer payroll: 22.0 x 0.5 = +11.0M in 2026, +22.0M in 2027 and 2028 (was 10.0M, 20.0M).
+    alt = Alternative("new", moves=(Move(_three_year(), from_club=10, to_club=20),))
+    b = _by_season(20, alt)
+    assert [b[y]["tax_payroll_delta_usd"] for y in (2026, 2027, 2028)] == [
+        11 * M,
+        22 * M,
+        22 * M,
+    ]
+    assert "aav_recalculated_from_cash_by_season" in b[2026]["flags"]
+    assert "all_listed_seasons_assumed_guaranteed" in b[2026]["flags"]
+    # A 2028 club option stays out when the guarantee ends in 2027: (5 + 20) / 1.5 = 16.67M.
+    c = _three_year(guaranteed_through=2027)
+    assert _by_season(20, Alternative("opt", moves=(Move(c, from_club=10, to_club=20),)))[2026][
+        "tax_payroll_delta_usd"
+    ] == pytest.approx(25 * M / 1.5 * 0.5, abs=1)
+
+
+def test_assignor_net_undercharge_is_spread_over_the_remaining_guaranteed_years():
+    # Assignor paid 58M, was allocated 50M: Net Undercharge 8M over weights 0.5, 1, 1 (sum 2.5):
+    # 1.6M, 3.2M, 3.2M added on top of the AAV it sheds (20 x 0.5 = 10M, then 20M, 20M).
+    c = _three_year(paid_by_assignor_usd=58 * M, allocated_to_assignor_usd=50 * M)
+    s = _by_season(10, Alternative("under", moves=(Move(c, from_club=10, to_club=20),)))
+    assert [s[y]["tax_payroll_delta_usd"] for y in (2026, 2027, 2028)] == [
+        round(-8.4 * M),
+        round(-16.8 * M),
+        round(-16.8 * M),
+    ]
+    assert s[2026]["true_up"][0]["kind"] == "net_undercharge"
+    assert "net_over_undercharge_inputs_missing" not in s[2026]["flags"]
+
+
+def test_assignor_net_overcharge_deducts_the_current_season_share_and_reports_the_rest():
+    # Paid 40M, allocated 50M: Net Overcharge 10M over 2 earlier seasons plus 0.5 of this one
+    # (sum 2.5). This season's 2.0M comes off payroll now; 8.0M belongs to earlier seasons.
+    c = _three_year(
+        paid_by_assignor_usd=40 * M,
+        allocated_to_assignor_usd=50 * M,
+        seasons_with_assignor_before=2,
+    )
+    s = _by_season(10, Alternative("over", moves=(Move(c, from_club=10, to_club=20),)))
+    assert s[2026]["tax_payroll_delta_usd"] == -12 * M  # -10M AAV shed, -2.0M deducted
+    assert s[2027]["tax_payroll_delta_usd"] == -20 * M
+    step = s[2026]["true_up"][0]
+    assert (step["deducted_now_usd"], step["prior_seasons_share_usd"]) == (2 * M, 8 * M)
+
+
+def test_neither_step_applies_before_the_2022_agreement_and_nothing_is_flagged():
+    alt = Alternative("old", moves=(Move(_three_year(), from_club=10, to_club=20),))
+    b, s = _by_season(20, alt, "2018-07-31"), _by_season(10, alt, "2018-07-31")
+    assert b[2026]["tax_payroll_delta_usd"] == 10 * M  # AAV 20M x 0.5, no recalculation
+    assert b[2026]["flags"] == [] or all("aav" not in f for f in b[2026]["flags"])
+    assert not any("net_over" in f for f in s[2026]["flags"])
