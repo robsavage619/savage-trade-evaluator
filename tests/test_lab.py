@@ -152,12 +152,14 @@ def _run_lab_head() -> str:
 @pytest.mark.skipif(shutil.which("zsh") is None, reason="run-lab.sh runs under zsh")
 def test_a_third_of_passes_are_detours_in_every_area() -> None:
     head = _run_lab_head().replace("$(date +%j | sed 's/^0*//')", "$DOY")
+    head = head.replace("$(( $(date +%s) / 86400 ))", "$DAYS")
     seen: dict[str, int] = {}
     total = 0
-    for doy in range(1, 367):
+    for day in range(20_000, 21_100):
+        doy = day % 365 + 1
         out = subprocess.run(
             ["zsh", "-c", head + 'print -r -- "$area|$detour"'],
-            env={"DOY": str(doy), "PATH": os.environ["PATH"]},
+            env={"DOY": str(doy), "DAYS": str(day), "PATH": os.environ["PATH"]},
             capture_output=True,
             text=True,
             check=True,

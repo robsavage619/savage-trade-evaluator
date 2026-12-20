@@ -79,10 +79,11 @@ fi
 AGENT="uv run --project $REPO python $REPO/scripts/lab_agent.py"
 
 doy=$(date +%j | sed 's/^0*//')
+days=$(( $(date +%s) / 86400 ))  # running day count, so detour blocks stay 9 days apart across New Year
 areas=(talent_aging club_context contracts_prospects)
 area=${areas[$(( doy % 3 + 1 ))]}
 # Every third day is a detour pass (any area), so about a third of passes chase a long shot.
-if (( (doy / 3) % 3 == 0 )); then
+if (( (days / 3) % 3 == 0 )); then
   detour="Today is a detour pass: spend it on the lowest-odds idea from your three observations, chosen for how much one cheap query could teach, and let it replace your first question. If it fails, file the specific failure and what new evidence would reopen it."
 else
   detour="Today is a normal pass; keep the long shot as a HUNCH if it is worth keeping."
