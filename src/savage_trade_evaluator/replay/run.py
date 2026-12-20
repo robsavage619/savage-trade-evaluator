@@ -430,6 +430,82 @@ def coverage_before_cutoff(
     }
 
 
+def _leg_reason(leg: dict[str, Any], tier_map: dict[str, float], boards: list[int] | None) -> str:
+    """Why one surrendered leg has no value, or how it was valued."""
+    if leg["value"] is not None:
+        return f"valued {leg['value']:.2f} WAR via {leg['value_src']}"
+    if leg["has_mlb_history"]:
+        return "has MLB history but the leg model gave no value"
+    if leg["fv"] is None:
+        span = "" if not boards else f" (boards in the snapshot: {boards[0]} to {boards[1]})"
+        return f"no MLB history and no grade on the {leg['board_season']} board{span}"
+    if not tier_map:
+        return (
+            f"no MLB history; graded FV {leg['fv']:.0f} on the {leg['board_season']} board, but "
+            "no prospect-tier map exists at the cutoff (a map needs boards whose three-season "
+            "outcome window was final on January 1)"
+        )
+    return f"no MLB history; graded FV {leg['fv']:.0f} but the tier map has no matching bucket"
+
+
+def unpriced_diagnosis(
+    case: Case,
+    ctx: dict[str, Any],
+    when: pd.Timestamp,
+    *,
+    target_rental: bool,
+) -> dict[str, Any]:
+    """Why a case is unpriced and what evidence would price it.
+
+    Counts same-class deadline starter deals known before the cutoff (the population a
+    comparable price must lean on), splits the unpriced ones by whether every unresolved leg
+    carried a prospect grade, and lists the target package's own legs.
+    """
+    deals: pd.DataFrame = ctx["deals"]
+    tier_map: dict[str, float] = ctx.get("tier_map") or {}
+    boards = ctx.get("board_seasons")
+    pre = cast(pd.DataFrame, deals[deals["date"] < when])
+    complete = pre[list(ti_price.DIST_DIMS)].notna().all(axis=1)
+    is_class = (
+        complete
+        & (pre["is_rental"].astype(bool) == target_rental)
+        & (pre["pitcher_share"] >= 0.5)
+        & pre["acq_starter"].astype(bool)
+        & pre["date"].dt.month.isin(DEADLINE_MONTHS)
+    )
+    cls = cast(pd.DataFrame, pre[is_class])
+    unp = cast(pd.DataFrame, cls[cls["price_war"].isna()])
+    reason = unp["price_missing_reason"].fillna("").astype(str)
+    unresolved = reason.str.startswith("surrendered_legs_unresolved")
+    ungraded = unresolved & (unp["n_unres_ungraded"] > 0)
+    graded_only = unresolved & (unp["n_unres_ungraded"] == 0) & (unp["n_unres_graded"] > 0)
+    legs = [
+        {
+            "player_id": g["player_id"],
+            "name": g["name"],
+            "reason": _leg_reason(g, tier_map, boards),
+        }
+        for g in ctx.get("surrendered_legs", [])
+    ]
+    return {
+        "class_deals_before_cutoff": len(cls),
+        "class_deals_priced": int(np.count_nonzero(cls["price_war"].notna())),
+        "class_unpriced_leg_has_no_grade": int(ungraded.sum()),
+        "class_unpriced_all_legs_graded_no_map": int(graded_only.sum()),
+        "class_unpriced_no_player_surrendered": int(
+            reason.str.startswith("no_player_surrendered").sum()
+        ),
+        "need_matched_of_10": MIN_MATCHED_COMPARABLES,
+        "tier_map_buckets": sorted(tier_map),
+        "board_seasons_in_snapshot": boards,
+        "target_legs": legs,
+        "price_beyond_window": (
+            "the h=2 unit stops two seasons after the deal; rights after that are unpriced, "
+            "so a young prospect reads as nearly free"
+        ),
+    }
+
+
 def price_block(
     case: Case, ctx: dict[str, Any], snapshot_id: str, control_seasons: int
 ) -> dict[str, Any]:
@@ -495,6 +571,9 @@ def price_block(
         ),
         "target_is_rental": target_rental,
         "n_matched_comparables": n_matched,
+        "unpriced_diagnosis": unpriced_diagnosis(
+            case, ctx, cast(pd.Timestamp, when), target_rental=target_rental
+        ),
         "baseline": baseline,
         "coverage_before_cutoff": coverage_before_cutoff(
             deals, cast(pd.Timestamp, when), is_rental=target_rental
@@ -812,14 +891,21 @@ def retrospective(conn: duckdb.DuckDBPyConnection, case: Case) -> list[dict[str,
 
 
 def ceiling_block(
-    case: Case, alloc: dict[str, Any], fut: dict[str, Any], price: dict[str, Any]
+    case: Case,
+    alloc: dict[str, Any],
+    fut: dict[str, Any],
+    price: dict[str, Any],
+    tier_map: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Conditional ceiling: this season's innings, runs and wins; later seasons apart.
 
     Break-even weights divide price by this season's wins only. The room for a second prospect
     at weight w is the minimum, over standing pat and the hypothetical cheaper starter (priced at
     p10), of w x (target wins - alternative wins) - (target price - alternative price).
-    ``price`` carries the decision quantiles p10/p50/p90 (None when unpriced).
+    ``price`` carries the decision quantiles p10/p50/p90 (None when unpriced). ``tier_map``
+    (expected WAR by prospect grade bucket, when one exists at the cutoff) prices the added
+    prospect of the second-prospect hypothetical: the break-even weight then solves
+    w x (target wins - alternative wins) = (target price + v) - alternative price.
     """
     sc = alloc["target_scenarios"]
     n_g = fut.get("seasons_guaranteed", 0)
@@ -877,4 +963,13 @@ def ceiling_block(
             room[str(w)], bind[str(w)] = round(vals[k], 3), k
         out["second_prospect_max_added_war_by_weight"] = room
         out["second_prospect_binding_alternative_by_weight"] = bind
+        if tier_map:
+            out["second_prospect_break_even_weight_by_tier"] = {
+                b: {
+                    "added_war": round(v, 3),
+                    "vs_stand_pat": round((p + v) / mid, 2) if mid > 0 else None,
+                    "vs_cheaper": round((p + v - p10) / (mid - cheap), 2) if mid > cheap else None,
+                }
+                for b, v in sorted(tier_map.items(), key=lambda kv: kv[1])
+            }
     return out

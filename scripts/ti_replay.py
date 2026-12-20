@@ -64,17 +64,34 @@ def pricing_context(
     y = int(case.deal_date[:4])
     rows: list[dict[str, Any]] = []
     acq: list[pd.DataFrame] = []
+    unres: list[pd.DataFrame] = []
     cur_y: Any = None
     model_y: Any = None
+    tmap_y: dict[str, float] = {}
     for yy in range(2013, y + 1):
-        cur, _tmap, model = mod.leg_values(legs, yy)
+        cur, tmap, model = mod.leg_values(legs, yy)
         if cur.empty:
             continue
+        gone = cur[cur["value"].isna() & cur["from_team_bref"].notna()]
+        unres.append(
+            gone.assign(graded=gone["fv"].notna())
+            .groupby(["trade_event_id", "from_team_bref", "graded"])
+            .size()
+            .unstack("graded", fill_value=0)
+            .reindex(columns=[True, False], fill_value=0)
+            .rename(columns={True: "n_unres_graded", False: "n_unres_ungraded"})
+            .reset_index()
+            .rename(columns={"trade_event_id": "event_id", "from_team_bref": "receiver"})
+        )
         rows += mod.deals_for_year(cur, yy, f"{yy}-01-01", snap)
         acq.append(cur[["trade_event_id", "to_team_bref", "mlb_player_id", "first_season"]])
         if yy == y:
-            cur_y, model_y = cur, model
+            cur_y, model_y, tmap_y = cur, model, tmap
     deals = pd.DataFrame(rows)
+    deals = deals.merge(pd.concat(unres), on=["event_id", "receiver"], how="left")
+    deals[["n_unres_graded", "n_unres_ungraded"]] = deals[
+        ["n_unres_graded", "n_unres_ungraded"]
+    ].fillna(0)
     flags = starter_flags(conn, pd.concat(acq).dropna(subset=["to_team_bref", "mlb_player_id"]))
     deals = deals.merge(flags, on=["event_id", "receiver"], how="left")
     deals["acq_starter"] = deals["acq_starter"].fillna(False).astype(bool)
@@ -89,9 +106,33 @@ def pricing_context(
     sur = cur_y[
         (cur_y["trade_event_id"] == case.event_id) & (cur_y["from_team_bref"] == case.buyer.bref)
     ]
+    ids = [int(i) for i in sur["mlb_player_id"].dropna()]
+    names = dict(
+        conn.execute(
+            "SELECT mlb_player_id, name_first || ' ' || name_last FROM chadwick_register "
+            f"WHERE mlb_player_id IN ({','.join(map(str, ids)) or 'NULL'})"
+        ).fetchall()
+    )
+    boards = conn.execute(
+        "SELECT MIN(season), MAX(season) FROM fangraphs_board WHERE mlbam_id IS NOT NULL"
+    ).fetchone()
     return {
         "deals": deals,
         "desc": descs,
+        "tier_map": tmap_y,
+        "board_seasons": [int(boards[0]), int(boards[1])] if boards and boards[0] else None,
+        "surrendered_legs": [
+            {
+                "player_id": int(r["mlb_player_id"]),
+                "name": names.get(int(r["mlb_player_id"])),
+                "has_mlb_history": bool(r["has_hist"]),
+                "fv": None if pd.isna(r["fv"]) else float(r["fv"]),
+                "board_season": int(r["board_season"]),
+                "value": None if pd.isna(r["value"]) else float(r["value"]),
+                "value_src": r["value_src"],
+            }
+            for _, r in sur.iterrows()
+        ],
         "model_version": mod.MODEL_VERSION,
         "training_cutoff": f"{y}-01-01",
         "scenarios": scenarios,
@@ -171,7 +212,7 @@ def main() -> None:
                 "rules": rules,
                 "economics": run.econ_block(case, D.league_calendar(conn, season), sal),
                 "contract_notes": list(case.contract_notes),
-                "ceiling": run.ceiling_block(case, alloc, fut, decision_price),
+                "ceiling": run.ceiling_block(case, alloc, fut, decision_price, ctx["tier_map"]),
                 "control_usability": run.control_usability(
                     case,
                     ledger_status=led["status"],

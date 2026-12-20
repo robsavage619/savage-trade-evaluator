@@ -343,6 +343,70 @@ def _break_even_table(rec: dict[str, Any]) -> list[str]:
     return out
 
 
+def _what_would_price_it(rec: dict[str, Any]) -> list[str]:
+    pr = rec["price"]
+    dg = pr["unpriced_diagnosis"]
+    if pr["status"] != "unpriced":
+        return []
+    legs = "; ".join(f"{lg['name'] or lg['player_id']}: {lg['reason']}" for lg in dg["target_legs"])
+    bd = dg["board_seasons_in_snapshot"]
+    return [
+        "",
+        f"**Why unpriced, and what would price it.** Same-class deadline starter deals before the "
+        f"cutoff: {dg['class_deals_before_cutoff']}, of which {dg['class_deals_priced']} have a "
+        f"price. A comparable price needs {dg['need_matched_of_10']} of the 10 nearest deals to "
+        + (
+            "be same-class: "
+            + (
+                "there are no more priced same-class deals than that, so missing prices are "
+                "the binding gap. "
+                if dg["class_deals_priced"] <= dg["need_matched_of_10"]
+                else "enough priced same-class deals exist, but the nearest deals by distance are "
+                "generic ones, so the matching rule, not missing prices alone, leaves it "
+                "unpriced. "
+            )
+        )
+        + f"Of the {dg['class_deals_before_cutoff'] - dg['class_deals_priced']} unpriced, "
+        f"{dg['class_unpriced_leg_has_no_grade']} surrendered a player with no MLB history and "
+        f"no prospect grade, {dg['class_unpriced_all_legs_graded_no_map']} surrendered only "
+        f"graded prospects that no tier map can price at this cutoff, and "
+        f"{dg['class_unpriced_no_player_surrendered']} surrendered no player (cash or a player "
+        "to be named later, unknown). "
+        + (
+            f"Prospect-tier buckets available at the cutoff: {', '.join(dg['tier_map_buckets'])}. "
+            if dg["tier_map_buckets"]
+            else "No prospect-tier map exists at the cutoff. "
+        )
+        + (f"Prospect boards in the snapshot cover seasons {bd[0]} to {bd[1]}. " if bd else "")
+        + f"This package: {legs}. Evidence that would price it: dated prospect grades "
+        "(a board or ranking published before the cutoff) for the surrendered players and for "
+        "the earlier deals' prospects, over enough earlier seasons that a three-season outcome "
+        f"window is final by the cutoff. {dg['price_beyond_window'].capitalize()}.",
+    ]
+
+
+def _second_prospect_table(rec: dict[str, Any]) -> list[str]:
+    tiers = rec["ceiling"].get("second_prospect_break_even_weight_by_tier")
+    if not tiers:
+        return []
+    out = [
+        "",
+        "Second prospect [hypothetical], priced by grade. The added prospect is any prospect "
+        "of that grade, not an identified player and not a real ask; the value is the expected "
+        "WAR over the first season plus two for boarded prospects of that grade, built from "
+        "boards whose window was final on January 1. Break-even weight solves w x (wins this "
+        "season - alternative wins) = (band p50 + added WAR) - alternative price:",
+        "| Added prospect grade | Added WAR | Break-even weight vs stand pat | "
+        "vs cheaper starter [hypothetical] |",
+        "|---|---:|---:|---:|",
+    ]
+    for b, t in tiers.items():
+        vs = "n/a" if t["vs_cheaper"] is None else f"{t['vs_cheaper']:.2f}"
+        pat = "n/a" if t["vs_stand_pat"] is None else f"{t['vs_stand_pat']:.2f}"
+        out.append(f"| {b} | {t['added_war']:.2f} | {pat} | {vs} |")
+    return out
+
+
 def _section_price(rec: dict[str, Any]) -> list[str]:
     pr = rec["price"]
     dims = ", ".join(f"{k} {v:.2f}" for k, v in pr["target_dims"].items())
@@ -422,7 +486,7 @@ def _section_price(rec: dict[str, Any]) -> list[str]:
         f"{pr['exclusions']['price_unresolved']} unpriced. Prospect-tier prices do not exist "
         "before 2020, so prospect legs without MLB history are unpriced."
     )
-    return out
+    return out + _what_would_price_it(rec)
 
 
 def _section_alternatives(rec: dict[str, Any]) -> list[str]:
@@ -529,6 +593,7 @@ def _section_ceiling(rec: dict[str, Any]) -> list[str]:
         "band p10) / (wins this season - cheaper-starter wins). Sensitivities, not a single "
         "answer:",
         *_break_even_table(rec),
+        *_second_prospect_table(rec),
     ]
 
 

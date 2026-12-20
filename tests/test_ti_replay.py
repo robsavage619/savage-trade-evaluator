@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import cast
+
 import pandas as pd
 import pytest
 
@@ -197,3 +199,77 @@ def test_unresolved_aav_reports_the_alternative_tax_headroom() -> None:
     gap = e["tax_headroom_break_even_at_alt_aav_usd"] - e["tax_headroom_break_even_usd"]
     assert gap == round((4_250_000 - ARCHER.aav_usd) * 61 / 186)
     assert e["aav_status"] == "unresolved"
+
+
+# --- unpriced diagnosis and the graded second prospect, run ti-20261216-1 agent 3 ---
+
+
+def _deal(eid: int, month: int, priced: bool, graded: int, ungraded: int, **kw: object) -> dict:
+    return {
+        "event_id": eid,
+        "date": pd.Timestamp(2016, month, 15),
+        "is_rental": True,
+        "pitcher_share": 1.0,
+        "acq_starter": True,
+        "acq_war": 1.0,
+        "control_left_max": 1.0,
+        "deadline_gap_days": 0.0,
+        "n_acq": 1.0,
+        "price_war": 0.5 if priced else None,
+        "price_missing_reason": None if priced else "surrendered_legs_unresolved:1",
+        "n_unres_graded": graded,
+        "n_unres_ungraded": ungraded,
+        **kw,
+    }
+
+
+def test_unpriced_diagnosis_splits_class_deals_by_why_they_lack_a_price() -> None:
+    deals = pd.DataFrame(
+        [
+            _deal(1, 7, True, 0, 0),
+            _deal(2, 7, False, 0, 1),  # no grade at all
+            _deal(3, 8, False, 1, 0),  # graded, but no tier map
+            _deal(4, 3, False, 0, 1),  # not a deadline-month deal: outside the class
+            _deal(5, 7, False, 0, 0, price_missing_reason="no_player_surrendered_cash"),
+            _deal(6, 7, False, 0, 1, acq_starter=False),  # not a starter deal
+        ]
+    )
+    ctx = {
+        "deals": deals,
+        "tier_map": {},
+        "board_seasons": [2017, 2026],
+        "surrendered_legs": [
+            {
+                "player_id": 9,
+                "name": "A Prospect",
+                "has_mlb_history": False,
+                "fv": 40.0,
+                "board_season": 2018,
+                "value": None,
+                "value_src": "none",
+            }
+        ],
+    }
+    dg = run.unpriced_diagnosis(
+        HAPP, ctx, cast(pd.Timestamp, pd.Timestamp(2016, 9, 1)), target_rental=True
+    )
+    assert dg["class_deals_before_cutoff"] == 4
+    assert dg["class_deals_priced"] == 1
+    assert dg["class_unpriced_leg_has_no_grade"] == 1
+    assert dg["class_unpriced_all_legs_graded_no_map"] == 1
+    assert dg["class_unpriced_no_player_surrendered"] == 1
+    assert "no prospect-tier map exists at the cutoff" in dg["target_legs"][0]["reason"]
+
+
+def test_second_prospect_break_even_is_priced_by_grade_and_needs_a_tier_map() -> None:
+    fut = {"per_season": [], "seasons_guaranteed": 0, "seasons_controlled": 0}
+    price = {"p10": 0.2, "p50": 1.0, "p90": 2.0, "p50_without_closest": 1.0}
+    tm = {"fv45": 0.4, "fv<=40": 0.2}
+    c = run.ceiling_block(HAPP, _alloc(5.0, 1.0, HAPP.player_name), fut, price, tm)
+    t = c["second_prospect_break_even_weight_by_tier"]
+    assert list(t) == ["fv<=40", "fv45"]
+    assert t["fv45"]["vs_stand_pat"] == 2.8  # (1.0 + 0.4) / 0.5 wins
+    assert t["fv45"]["vs_cheaper"] == 3.0  # (1.0 + 0.4 - 0.2) / (0.5 - 0.1)
+    assert "second_prospect_break_even_weight_by_tier" not in run.ceiling_block(
+        HAPP, _alloc(5.0, 1.0, HAPP.player_name), fut, price
+    )
