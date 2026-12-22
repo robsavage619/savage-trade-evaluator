@@ -29,8 +29,9 @@ All posterior samples returned by ``predict()`` are in original outcome units
 from __future__ import annotations
 
 import logging
+from dataclasses import asdict
 from datetime import date
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
@@ -47,6 +48,11 @@ from savage_trade_evaluator.modeling.v3 import (
     coefficient_summary,
     predict,
 )
+from savage_trade_evaluator.rules import trade_validity
+from savage_trade_evaluator.storage import db
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +342,8 @@ def score_hypothetical(
     trade_season: int | None = None,
     player_mlb_ids: list[int] | None = None,
     trade_date: date | None = None,
+    contract_ends: Mapping[int, int] | None = None,
+    hypothetical: bool = False,
 ) -> dict[str, Any]:
     """Score a hypothetical trade from a pre-assembled feature row.
 
@@ -354,14 +362,40 @@ def score_hypothetical(
             validated headline number.
         trade_date: Trade date for the structural model. Defaults to today for
             the current year, else the start of ``trade_season``.
+        contract_ends: Last contract season per player, where the caller knows it.
+        hypothetical: Value an offer the record contradicts, with that printed as an
+            assumption (see ``trade_validity.check_trade``).
 
     Returns:
         Dict with metadata + per-outcome posterior summaries. Each outcome summary
         includes a ``coverage`` sub-dict. All outcomes include ``attribution``.
         Top-level ``data_coverage`` mirrors war_delta's coverage (the primary outcome).
+        With players and both clubs given, ``validity`` holds the check, and ``captured_war``
+        stops at the end of control. If the end is not on record there is no single number:
+        ``captured_war["by_control_end"]`` has one summary per plausible last season.
+        ``captured_war["conditional_on"]`` lists what the record does not confirm.
+
+    Raises:
+        InvalidTradeError: If the trade contradicts the record.
     """
     if len(features) != 1:
         raise ValueError(f"features must be a 1-row DataFrame; got {len(features)} rows")
+
+    when = trade_date or trade_validity.default_date(trade_season)
+    check = None
+    if player_mlb_ids and receiver_bref and sender_bref:
+        with db.connect(read_only=True) as conn:
+            check = trade_validity.check_trade(
+                conn,
+                receiver=receiver_bref,
+                sender=sender_bref,
+                player_ids=player_mlb_ids,
+                when=when,
+                contract_ends=contract_ends,
+                hypothetical=hypothetical,
+            )
+        if check.refusals:
+            raise trade_validity.InvalidTradeError(check.refusals)
 
     fits = {o: get_fit(o) for o in outcomes}
     result: dict[str, Any] = {
@@ -380,12 +414,21 @@ def score_hypothetical(
         outcome_summary["attribution"] = attribute_score(fit, features, top_k=5)
         result[outcome] = outcome_summary
 
-    if player_mlb_ids:
-        today = date.today()
-        when = trade_date or (
-            today if trade_season in (None, today.year) else date(int(trade_season), 1, 1)
-        )
+    if player_mlb_ids and check is None:
         result["captured_war"] = structural.score_players(player_mlb_ids, when)
+    elif player_mlb_ids and check is not None:
+        result["validity"] = asdict(check)
+        ends = trade_validity.control_scenarios(check.control)
+        scored = {end: structural.score_players(player_mlb_ids, when, c) for end, c in ends}
+        if len(scored) == 1:
+            result["captured_war"] = next(iter(scored.values()))
+        else:
+            result["captured_war"] = {
+                "by_control_end": scored,
+                "note": next(iter(scored.values()))["note"],
+            }
+
+        result["captured_war"]["conditional_on"] = list(check.assumptions)
 
     # Top-level convenience key: war_delta coverage (the primary outcome).
     war_fit = fits.get("war_delta")

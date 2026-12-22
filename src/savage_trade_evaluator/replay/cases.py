@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from savage_trade_evaluator.modeling.ti_price import TRADE_DEADLINES
@@ -48,6 +49,10 @@ class Case:
     option_seasons: tuple[int, ...] = ()  # club or mutual option seasons, terms unknown
     aav_alt_usd: int | None = None
     aav_note: str | None = None
+    # By club id, when known. The store has neither, so every historical case leaves them empty.
+    tax_payroll_usd: Mapping[int, int] = field(default_factory=dict)
+    cbt_seasons_over: Mapping[int, int] = field(default_factory=dict)  # in a row, through last year
+    retained_usd: Mapping[int, int] = field(default_factory=dict)  # by season, paid by the seller
 
 
 # Non-waiver trade deadline by season, one source shared with C's deadline_gap_days.

@@ -8,11 +8,13 @@ Run (read-only snapshot; outputs go to TI_OUT, copy them into lead/replay afterw
 
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
 import sys
 import warnings
+from datetime import date
 from pathlib import Path
 from typing import Any, cast
 
@@ -22,6 +24,7 @@ from savage_trade_evaluator.modeling import ti_forecast
 from savage_trade_evaluator.replay import data as D  # noqa: N812
 from savage_trade_evaluator.replay import page, run
 from savage_trade_evaluator.replay.cases import CASES, Case
+from savage_trade_evaluator.rules import control_evidence, trade_validity
 from savage_trade_evaluator.storage import db
 
 warnings.filterwarnings("ignore")
@@ -57,6 +60,33 @@ def starter_flags(conn: Any, acq: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+@functools.cache
+def control_left(conn: Any, pid: int, when: date, first: int) -> float:
+    """Seasons of control from ``first`` on by the shared rule; NaN if a rental is not ruled out."""
+    ends = trade_validity.control_end(conn, pid, when, signings(conn)).ends
+    if min(ends) == first and len(ends) > 1:
+        return float("nan")
+    return float(min(ends) - first + 1)
+
+
+@functools.cache
+def signings(conn: Any) -> Any:
+    """Dated free-agent signings, read once."""
+    return control_evidence.load_signings(conn)
+
+
+def with_control(conn: Any, cur: pd.DataFrame) -> pd.DataFrame:
+    """Replace the seasons-played proxy with control on record, for players with MLB history."""
+    fit = cur["has_hist"].astype(bool) & cur["to_team_bref"].notna()
+    left = [
+        control_left(conn, int(p), pd.Timestamp(d).date(), int(f)) if h else float("nan")
+        for p, d, f, h in zip(
+            cur["mlb_player_id"], cur["date"], cur["first_season"], fit, strict=True
+        )
+    ]
+    return cur.assign(control_left=left, control_open=fit & pd.isna(pd.Series(left, cur.index)))
+
+
 def pricing_context(
     mod: Any, case: Case, snap: str, legs: pd.DataFrame, descs: dict[int, str], conn: Any
 ) -> dict[str, Any]:
@@ -72,6 +102,7 @@ def pricing_context(
         cur, tmap, model = mod.leg_values(legs, yy)
         if cur.empty:
             continue
+        cur = with_control(conn, cur)
         gone = cur[cur["value"].isna() & cur["from_team_bref"].notna()]
         unres.append(
             gone.assign(graded=gone["fv"].notna())
@@ -84,7 +115,9 @@ def pricing_context(
             .rename(columns={"trade_event_id": "event_id", "from_team_bref": "receiver"})
         )
         rows += mod.deals_for_year(cur, yy, f"{yy}-01-01", snap)
-        acq.append(cur[["trade_event_id", "to_team_bref", "mlb_player_id", "first_season"]])
+        acq.append(
+            cur[["trade_event_id", "to_team_bref", "mlb_player_id", "first_season", "control_open"]]
+        )
         if yy == y:
             cur_y, model_y, tmap_y = cur, model, tmap
     deals = pd.DataFrame(rows)
@@ -95,6 +128,17 @@ def pricing_context(
     flags = starter_flags(conn, pd.concat(acq).dropna(subset=["to_team_bref", "mlb_player_id"]))
     deals = deals.merge(flags, on=["event_id", "receiver"], how="left")
     deals["acq_starter"] = deals["acq_starter"].fillna(False).astype(bool)
+    all_acq = pd.concat(acq)
+    open_ = all_acq[all_acq["control_open"]]
+    unknown = set(zip(open_["trade_event_id"], open_["to_team_bref"], strict=True))
+    is_open = pd.Series(
+        [k in unknown for k in zip(deals["event_id"], deals["receiver"], strict=True)], deals.index
+    )
+    starter = deals["acq_starter"] & (deals["pitcher_share"] >= 0.5)
+    before = deals["date"] < pd.Timestamp(case.deal_date)
+    summer = deals["date"].dt.month.isin(run.DEADLINE_MONTHS)
+    n_open = int((is_open & starter & before & summer).sum())
+    deals = deals[~is_open | (deals["event_id"] == case.event_id)]
     leg = cur_y[
         (cur_y["trade_event_id"] == case.event_id) & (cur_y["mlb_player_id"] == case.player_id)
     ]
@@ -119,6 +163,7 @@ def pricing_context(
     return {
         "deals": deals,
         "desc": descs,
+        "n_control_unknown": n_open,
         "tier_map": tmap_y,
         "board_seasons": [int(boards[0]), int(boards[1])] if boards and boards[0] else None,
         "surrendered_legs": [
@@ -158,39 +203,29 @@ def main() -> None:
                 "SELECT trade_event_id, description FROM trade_events"
             ).fetchall()
         }
-        by_season: dict[int, tuple[pd.DataFrame, dict[str, Any], dict[int, int]]] = {}
         for key in keys:
             case = CASES[key]
             season = int(case.deal_date[:4])
-            if season not in by_season:
-                hist = D.load_history(conn, season)
-                sal_df = conn.execute(
-                    "SELECT mlb_player_id, MAX(base_salary) b FROM spotrac_player_contracts "
-                    "WHERE season = ? GROUP BY 1",
+            validity = run.validity_block(conn, case)
+            sal = {
+                int(a): int(b)
+                for a, b in conn.execute(
+                    "SELECT mlb_player_id, MAX(base_salary) FROM spotrac_player_contracts "
+                    "WHERE season = ? AND mlb_player_id IS NOT NULL GROUP BY 1 "
+                    "HAVING MAX(base_salary) IS NOT NULL",
                     [season],
-                ).df()
-                sal_df = sal_df.dropna()
-                by_season[season] = (
-                    hist,
-                    D.fit_shrinkage(hist, season),
-                    {
-                        int(a): int(b)
-                        for a, b in zip(sal_df["mlb_player_id"], sal_df["b"], strict=True)
-                    },
-                )
-            hist, fit, sal = by_season[season]
+                ).fetchall()
+            }
+            inp = D.load_season(conn, season, case.deal_date)
             ctx = pricing_context(mod, case, snap, legs, descs, conn)
             led = run.ledger_block(case, LEDGER, snap)
-            st = run.staff_block(conn, case, hist, fit)
-            tgt = run.rate_block(hist, fit, case.player_id, season)
-            fb = D.league_starter_ra9(hist, season - 1)
-            alloc = run.allocation_block(case, st, tgt, fb)
-            rules = run.rules_block(case, st)
-            proj = rules["rights_projection"]
-            fut = run.future_block(case, st, tgt, fb, proj["control_through"])
-            ctrl = proj["control_through"] - season + 1
-            price = run.price_block(case, ctx, snap, ctrl)
-            decision_price = run.decision_price(price)
+            st = run.staff_block(conn, case, inp)
+            tgt = run.rate_block(inp, case)
+            alloc = run.allocation_block(st, tgt)
+            rules = run.rules_block(case, st, run.on_40man(conn, case))
+            through = rules["rights_projection"]["control_through"]
+            fut = run.future_block(case, st, tgt, through)
+            price = run.price_block(case, ctx, snap, through - season + 1)
             rec: dict[str, Any] = {
                 "record_type": "decision_replay",
                 "version": run.REPLAY_VERSION,
@@ -201,24 +236,33 @@ def main() -> None:
                 "snapshot_id": snap,
                 "cutoff": f"{case.deal_date} morning",
                 "seed": run.SEED,
+                "validity": validity,
                 "ledger": led,
                 "staff": st,
                 "target_rate": tgt,
-                "shrinkage_fit": {k: v for k, v in fit.items() if k != "table"},
-                "shrinkage_table_rmse": fit["table"],
+                "rate_fit": inp.fit,
+                "workload_fit": inp.wl_fit,
                 "allocation": alloc,
                 "future": fut,
                 "price": price,
                 "rules": rules,
                 "economics": run.econ_block(case, D.league_calendar(conn, season), sal),
+                "season_end_cash_payroll_usd": run.season_end_payroll(conn, case),
+                "store_gaps": run.store_gaps(conn, case),
                 "contract_notes": list(case.contract_notes),
-                "ceiling": run.ceiling_block(case, alloc, fut, decision_price, ctx["tier_map"]),
+                "ceiling": run.ceiling_block(
+                    case,
+                    alloc,
+                    fut,
+                    price["band"] if price["status"] == "priced" else run.NO_BAND,
+                    verdict=rules["transaction"],
+                    tier_map=ctx["tier_map"],
+                ),
                 "control_usability": run.control_usability(
                     case,
                     ledger_status=led["status"],
                     innings_mid=alloc["target_scenarios"]["mid"]["innings"][case.player_name],
                 ),
-                "ceiling_knn_sensitivity": run.ceiling_block(case, alloc, fut, price),
                 "retrospective": {
                     "status": "subsequent production, never an input",
                     "rows": run.retrospective(conn, case),

@@ -27,6 +27,7 @@ from sklearn.linear_model import LogisticRegression, RidgeCV
 from sklearn.preprocessing import StandardScaler
 
 from savage_trade_evaluator.modeling import structural
+from savage_trade_evaluator.storage.roster_status import status_frame
 
 if TYPE_CHECKING:
     import duckdb
@@ -57,14 +58,6 @@ SELECT l.trade_event_id, l.leg_index,
     COALESCE((SELECT SUM(g) FROM g WHERE mlb_id = l.mlb_player_id
               AND year_id < l.first_season AND role = 'B'), 0) AS bat_games
 FROM ti_extra_in l
-"""
-
-_IL_SQL = """
-SELECT DISTINCT l.trade_event_id, l.leg_index, 1 AS on_il
-FROM ti_extra_in l
-JOIN il_stints s ON s.player_id = l.mlb_player_id
- AND s.placement_date <= l.date AND s.placement_date >= l.date - INTERVAL 120 DAY
- AND (s.activation_date IS NULL OR s.activation_date > l.date)
 """
 
 
@@ -98,13 +91,13 @@ def leg_features(
     conn.register("ti_extra_in", legs[keep])
     try:
         extra = conn.execute(_EXTRA_SQL).df()
-        il = conn.execute(_IL_SQL).df()
     finally:
         conn.unregister("ti_extra_in")
     out = base.merge(extra, on=["trade_event_id", "leg_index"], how="left")
-    out = out.merge(il, on=["trade_event_id", "leg_index"], how="left")
-    out["on_il"] = out["on_il"].fillna(0).astype(float)
     when = pd.to_datetime(out["date"])
+    ask = pd.DataFrame({"player_id": out["mlb_player_id"], "as_of": when})
+    status = ask.merge(status_frame(conn, ask), on=["player_id", "as_of"], how="left")["state"]
+    out["on_il"] = (status == "injured").astype(float).mask(status == "unknown").to_numpy()
     month = when.dt.month.to_numpy()
     season_end = pd.to_datetime(when.dt.year.astype(str) + "-10-01")
     left = np.clip((season_end - when).dt.days.to_numpy() / structural.SEASON_DAYS, 0.0, 1.0)

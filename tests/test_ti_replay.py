@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from typing import cast
-
 import pandas as pd
 import pytest
 
@@ -23,14 +21,25 @@ def _hist() -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["mlb_id", "year_id", "ra", "ip", "gs"])
 
 
-def test_regression_shrinks_toward_league_and_no_history_is_league() -> None:
+FIT = {"k_ip": 1000.0, "prior_gap": 0.0, "prior_ip": 400.0}
+
+
+def test_regression_shrinks_toward_league_and_no_history_sits_above_it() -> None:
     h = _hist()  # 2.25 RA9 every season
-    own, w = D.regressed_ra9(h, 1, 2018, k_ip=1000.0, lg_ra9=4.5)
-    assert 2.25 < own < 4.5 and w == 1200.0
-    none, w0 = D.regressed_ra9(h, 99, 2018, k_ip=1000.0, lg_ra9=4.5)
-    assert none == pytest.approx(4.5) and w0 == 0.0
-    huge, _ = D.regressed_ra9(h, 1, 2018, k_ip=1e-6, lg_ra9=4.5)
-    assert huge == pytest.approx(2.25, abs=1e-3)
+    own = D.regressed_ra9(h, 1, 2018, FIT, 4.5, 0.8)
+    assert 2.25 < own.ra9 < 4.5 and own.ip == 1200.0
+    huge = D.regressed_ra9(h, 1, 2018, {**FIT, "k_ip": 1e-6}, 4.5, 0.8)
+    assert huge.ra9 == pytest.approx(2.25, abs=1e-3)
+    none = D.regressed_ra9(h, 99, 2018, {**FIT, "prior_gap": 0.5}, 4.5, 0.8)
+    assert none.ra9 == pytest.approx(4.9) and none.ip == 0.0 and none.per_gap == 0.5
+
+
+def test_a_closed_line_from_the_deal_season_moves_the_rate() -> None:
+    h = _hist()
+    before = D.regressed_ra9(h, 1, 2018, FIT, 4.5, 0.8)
+    after = D.regressed_ra9(h, 1, 2018, FIT, 4.5, 0.8, now=(60.0, 90.0))
+    assert after.ip == before.ip + 3 * 90
+    assert after.ra9 == pytest.approx(9 * (300 + 180 + 1000 * 0.5) / (1200 + 270 + 1000))
 
 
 def test_allocation_identity_zero_and_better_arm() -> None:
@@ -110,8 +119,8 @@ def test_unpriced_case_has_no_break_even() -> None:
 def test_consent_without_record_is_unknown_and_ten_and_five_is_derived() -> None:
     st = {"record_before_cutoff": {"played": 100}}
     r = run.rules_block(HAPP, st)
-    assert r["transaction"]["actual_shape"]["status"] == "unknown"
-    assert any("no_trade_clause" in x for x in r["transaction"]["actual_shape"]["reasons"])
+    assert r["transaction"]["status"] == "unknown"
+    assert any("no_trade_clause" in x for x in r["transaction"]["reasons"])
     assert r["ten_and_five"]["status"] == "not_applicable"  # 9.05 years of service
 
 
@@ -128,34 +137,10 @@ def test_perez_prior_offer_leaves_seller_no_pick_and_control_ends_2024() -> None
     assert r["ten_and_five"]["status"] == "not_applicable"  # joined Pittsburgh in 2024
 
 
-def test_injured_list_long_stint_counts_as_open_but_flagged() -> None:
-    rows = [
-        (1, "2018-04-15", "2021-05-29"),  # real season-ending stint, implausible activation
-        (2, "2018-05-01", "2018-06-01"),  # closed before the cutoff
-        (3, "2018-07-01", None),  # open
-        (4, "2018-06-01", "2018-04-30"),  # activation before placement: unusable
-    ]
-    open_, unreliable = D.open_il(rows, "2018-07-25")
-    assert open_ == {1, 3} and unreliable == {1}
-
-
 def test_arbitration_control_is_counted_not_zero() -> None:
 
     seasons = run.control_seasons(ANDRIESE, control_through=2021)
     assert seasons == {"guaranteed": 0, "controlled_not_guaranteed": 3}
-
-
-def test_class_baseline_median_count_and_leave_one_out() -> None:
-    pool = pd.DataFrame(
-        {
-            "price_war": [0.1, 0.5, 0.9, 2.0, 5.0, 0.3],
-            "is_rental": [True, True, True, True, False, True],
-            "pitcher_share": [1.0, 1.0, 1.0, 1.0, 1.0, 0.0],
-        }
-    )
-    b = run.class_baseline(pool, is_rental=True)
-    assert b["n"] == 4 and b["p50"] == pytest.approx(0.7)
-    assert b["loo_p50_min"] == pytest.approx(0.5) and b["loo_p50_max"] == pytest.approx(0.9)
 
 
 def test_tax_headroom_break_even_is_the_added_tax_payroll() -> None:
@@ -201,71 +186,11 @@ def test_unresolved_aav_reports_the_alternative_tax_headroom() -> None:
     assert e["aav_status"] == "unresolved"
 
 
-# --- unpriced diagnosis and the graded second prospect, run ti-20261216-1 agent 3 ---
-
-
-def _deal(eid: int, month: int, priced: bool, graded: int, ungraded: int, **kw: object) -> dict:
-    return {
-        "event_id": eid,
-        "date": pd.Timestamp(2016, month, 15),
-        "is_rental": True,
-        "pitcher_share": 1.0,
-        "acq_starter": True,
-        "acq_war": 1.0,
-        "control_left_max": 1.0,
-        "deadline_gap_days": 0.0,
-        "n_acq": 1.0,
-        "price_war": 0.5 if priced else None,
-        "price_missing_reason": None if priced else "surrendered_legs_unresolved:1",
-        "n_unres_graded": graded,
-        "n_unres_ungraded": ungraded,
-        **kw,
-    }
-
-
-def test_unpriced_diagnosis_splits_class_deals_by_why_they_lack_a_price() -> None:
-    deals = pd.DataFrame(
-        [
-            _deal(1, 7, True, 0, 0),
-            _deal(2, 7, False, 0, 1),  # no grade at all
-            _deal(3, 8, False, 1, 0),  # graded, but no tier map
-            _deal(4, 3, False, 0, 1),  # not a deadline-month deal: outside the class
-            _deal(5, 7, False, 0, 0, price_missing_reason="no_player_surrendered_cash"),
-            _deal(6, 7, False, 0, 1, acq_starter=False),  # not a starter deal
-        ]
-    )
-    ctx = {
-        "deals": deals,
-        "tier_map": {},
-        "board_seasons": [2017, 2026],
-        "surrendered_legs": [
-            {
-                "player_id": 9,
-                "name": "A Prospect",
-                "has_mlb_history": False,
-                "fv": 40.0,
-                "board_season": 2018,
-                "value": None,
-                "value_src": "none",
-            }
-        ],
-    }
-    dg = run.unpriced_diagnosis(
-        HAPP, ctx, cast(pd.Timestamp, pd.Timestamp(2016, 9, 1)), target_rental=True
-    )
-    assert dg["class_deals_before_cutoff"] == 4
-    assert dg["class_deals_priced"] == 1
-    assert dg["class_unpriced_leg_has_no_grade"] == 1
-    assert dg["class_unpriced_all_legs_graded_no_map"] == 1
-    assert dg["class_unpriced_no_player_surrendered"] == 1
-    assert "no prospect-tier map exists at the cutoff" in dg["target_legs"][0]["reason"]
-
-
 def test_second_prospect_break_even_is_priced_by_grade_and_needs_a_tier_map() -> None:
     fut = {"per_season": [], "seasons_guaranteed": 0, "seasons_controlled": 0}
     price = {"p10": 0.2, "p50": 1.0, "p90": 2.0, "p50_without_closest": 1.0}
     tm = {"fv45": 0.4, "fv<=40": 0.2}
-    c = run.ceiling_block(HAPP, _alloc(5.0, 1.0, HAPP.player_name), fut, price, tm)
+    c = run.ceiling_block(HAPP, _alloc(5.0, 1.0, HAPP.player_name), fut, price, tier_map=tm)
     t = c["second_prospect_break_even_weight_by_tier"]
     assert list(t) == ["fv<=40", "fv45"]
     assert t["fv45"]["vs_stand_pat"] == 2.8  # (1.0 + 0.4) / 0.5 wins

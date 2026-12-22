@@ -1265,8 +1265,17 @@ def score_trade(
     trade_date: str | None = typer.Option(
         None, "--date", help="Trade date, YYYY-MM-DD. Sets how much of the season is left."
     ),
+    contract_end: str | None = typer.Option(
+        None, "--contract-end", help="Last contract season per player: ID:YEAR, comma-separated."
+    ),
+    hypothetical: bool = typer.Option(
+        False, "--hypothetical", help="Value an offer the record contradicts, assumptions printed."
+    ),
 ) -> None:
-    """Score a hypothetical trade: captured WAR (structural model) plus V3 context rows.
+    """Score one side of a trade: captured WAR (structural model) plus V3 context rows.
+
+    Refused, with reasons and exit code 2: an unknown player, the same club twice, a player the
+    sender does not hold, or a date when the deal was barred.
 
     Example:
         ste score-trade --receiver HOU --sender MIN --players 519151 --season 2018 --date 2018-07-27
@@ -1291,9 +1300,20 @@ def score_trade(
     if not player_ids:
         typer.echo("--players must not be empty", err=True)
         raise typer.Exit(code=1)
+    try:
+        ends = {
+            int(p): int(y) for p, y in (x.split(":") for x in (contract_end or "").split(",") if x)
+        }
+    except ValueError:
+        typer.echo("--contract-end must be ID:YEAR, comma-separated", err=True)
+        raise typer.Exit(code=1) from None
+    if when is not None and when.year != season:
+        typer.echo(f"--date {when} is not in --season {season}", err=True)
+        raise typer.Exit(code=1)
 
     from savage_trade_evaluator.modeling.feature_assembler import assemble_hypothetical
     from savage_trade_evaluator.modeling.scenario_engine import score_hypothetical
+    from savage_trade_evaluator.rules.trade_validity import InvalidTradeError
 
     with db.connect(read_only=True) as conn:
         _validate_bref_codes(conn, [receiver, sender])
@@ -1342,14 +1362,22 @@ def score_trade(
     features = assemble_hypothetical(receiver, sender, player_ids, season)
 
     typer.echo("scoring…")
-    result = score_hypothetical(
-        features,
-        receiver_bref=receiver,
-        sender_bref=sender,
-        trade_season=season,
-        player_mlb_ids=player_ids,
-        trade_date=when,
-    )
+    try:
+        result = score_hypothetical(
+            features,
+            receiver_bref=receiver,
+            sender_bref=sender,
+            trade_season=season,
+            player_mlb_ids=player_ids,
+            trade_date=when,
+            contract_ends=ends,
+            hypothetical=hypothetical,
+        )
+    except InvalidTradeError as exc:
+        typer.echo("refused: this trade contradicts the record", err=True)
+        for reason in exc.reasons:
+            typer.echo(f"  - {reason}", err=True)
+        raise typer.Exit(code=2) from None
 
     player_strs = [f"{name_map.get(pid, f'#{pid}')} ({pid})" for pid in player_ids]
 
@@ -1369,18 +1397,33 @@ def score_trade(
     typer.echo(sep)
     typer.echo("")
 
+    validity = result["validity"]
+    conditional = bool(validity["assumptions"])
+    if conditional:
+        typer.echo(
+            "  CONDITIONAL: the record does not confirm this trade. Captured WAR holds only if"
+        )
+        for a in validity["assumptions"]:
+            typer.echo(f"    - {a}")
+    for pid, c in validity["control"].items():
+        span = " or ".join(str(y) for y in c["ends"])
+        typer.echo(f"  Control of {name_map.get(pid, pid)} ends: {span} ({c['basis']})")
+    typer.echo("")
+    by_end = result["captured_war"].get("by_control_end")
+
     header = f"  {'Outcome':<17}  {'Mean':>8}  {'P5':>9}  {'P95':>9}  {'P(+)':>6}"
     typer.echo(header)
     typer.echo("  " + "─" * 58)
 
     for key, label in [
-        ("captured_war", "Captured WAR"),
+        ("captured_war", "Captured WAR [if]" if conditional else "Captured WAR"),
         ("war_delta", "WAR Delta"),
         ("dollar_surplus", "Dollar Surplus"),
         ("surplus_wins", "Surplus Wins"),
+        *((end, f"  WAR if ends {end}") for end in by_end or ()),
     ]:
-        o = result.get(key)
-        if o is None:
+        o = by_end[key] if by_end and key in by_end else result.get(str(key))
+        if o is None or "mean" not in o:
             continue
         mean_v, p5_v, p95_v = o["mean"], o["p5"], o["p95"]
         p_pos = o["p_positive"]
@@ -1397,11 +1440,13 @@ def score_trade(
             p95_s = f"{p95_v:+.2f}"
 
         typer.echo(f"  {label:<17}  {mean_s:>8}  {p5_s:>9}  {p95_s:>9}  {p_pos:>5.0%}")
+        if o.get("known_bias"):
+            typer.echo(f"    ^ {o['known_bias']}")
 
     typer.echo("")
     typer.echo(
-        f"  Captured WAR = WAR for {receiver}, trade season through T+5 "
-        "(structural model, beats baselines out-of-sample)."
+        f"  Captured WAR = WAR for {receiver} until control ends, at most through T+5 "
+        "(structural model)."
     )
     typer.echo("  Other rows = V3 context model, not validated out-of-sample.")
     captured_note = result.get("captured_war", {}).get("note")
@@ -1652,6 +1697,7 @@ def suggest_trades(
 
     from savage_trade_evaluator.modeling.feature_assembler import assemble_hypothetical
     from savage_trade_evaluator.modeling.scenario_engine import score_hypothetical
+    from savage_trade_evaluator.rules import trade_validity
 
     lookup_season = season - 1
 
@@ -1695,13 +1741,22 @@ def suggest_trades(
             """,
             [lookup_season, lookup_season, min_war, receiver, pool_size],
         ).fetchdf()
+        candidates_raw = candidates_raw.drop_duplicates("mlb_id")
+        clubs = trade_validity.current_clubs(
+            conn,
+            {
+                int(p): t
+                for p, t in zip(candidates_raw["mlb_id"], candidates_raw["team_id"], strict=True)
+            },
+            trade_validity.default_date(season),
+        )
 
-    # Drop rows where team_id is NULL (player's current team unknown — can't build sender context).
     n_before = len(candidates_raw)
-    candidates = candidates_raw[candidates_raw["team_id"].notna()].copy()
+    candidates = candidates_raw.assign(team_id=candidates_raw["mlb_id"].map(lambda p: clubs.get(p)))
+    candidates = candidates[candidates["team_id"].notna() & (candidates["team_id"] != receiver)]
     n_excluded = n_before - len(candidates)
     if n_excluded:
-        typer.echo(f"excluded {n_excluded} candidate(s) with unknown current team")
+        typer.echo(f"excluded {n_excluded} candidate(s) with no other club to trade them")
 
     if candidates.empty:
         typer.echo(

@@ -26,13 +26,14 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 
 from savage_trade_evaluator.config import DATA_DIR
 from savage_trade_evaluator.modeling.feature_assembler import assemble_hypothetical
 from savage_trade_evaluator.modeling.scenario_engine import score_hypothetical
+from savage_trade_evaluator.rules import trade_validity
 from savage_trade_evaluator.storage import db
 
 logger = logging.getLogger(__name__)
@@ -112,6 +113,21 @@ def build_value_matrix(
             """,
             [lookup_season, lookup_season, min_war, pool_size],
         ).fetchdf()
+        candidates_raw = candidates_raw.drop_duplicates("mlb_id")
+        clubs = trade_validity.current_clubs(
+            conn,
+            {
+                int(p): t
+                for p, t in zip(candidates_raw["mlb_id"], candidates_raw["team_id"], strict=True)
+            },
+            trade_validity.default_date(season),
+        )
+    held = cast("pd.Series", candidates_raw["mlb_id"].isin(list(clubs)))
+    if (~held).any():
+        logger.info("dropped %d candidates no club holds", int((~held).sum()))
+    candidates_raw = cast("pd.DataFrame", candidates_raw[held]).assign(
+        team_id=lambda d: d["mlb_id"].map(clubs)
+    )
 
     rows: list[dict[str, Any]] = []
     n_candidates = len(candidates_raw)

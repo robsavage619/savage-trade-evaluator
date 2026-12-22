@@ -1,4 +1,8 @@
-"""Phase 4: retroactive V3 scoring of historical trades (2018-2021 holdout).
+"""In-sample V3 residuals on the 2018-2021 trades.
+
+These seasons were once the holdout. The production fit trains through
+``production_fit.TRAIN_END_SEASON`` (2022), so it has seen every trade here: the
+errors below measure fit, not forecast skill, and must not be quoted as accuracy.
 
 Shows where the model's posterior mean diverged most from realized outcomes,
 segmented into: accurate calls, false optimism (model said +WAR, got negative),
@@ -23,8 +27,8 @@ from savage_trade_evaluator.storage import db
 logging.basicConfig(level=logging.WARNING)
 logger = logging.getLogger(__name__)
 
-HOLDOUT_START = 2018
-HOLDOUT_END = 2021
+FIRST_SEASON = 2018
+LAST_SEASON = 2021
 OUTCOME = "war_delta"
 N_SAMPLES_SUBSAMPLE = 10  # keep every 10th draw for efficiency (600 of 6000)
 
@@ -58,11 +62,11 @@ def _load_player_names(trade_ids: list[int]) -> dict[int, str]:
     return result
 
 
-def score_holdout() -> pd.DataFrame:
-    """Score the 2018-2021 holdout rows; return DataFrame with predictions + realized."""
+def score_in_sample() -> pd.DataFrame:
+    """Score the 2018-2021 training rows; return DataFrame with predictions + realized."""
     df = assemble_v3_combined()
     held_out = (
-        df[(df["trade_season"] >= HOLDOUT_START) & (df["trade_season"] <= HOLDOUT_END)]
+        df[(df["trade_season"] >= FIRST_SEASON) & (df["trade_season"] <= LAST_SEASON)]
         .dropna(subset=[OUTCOME])
         .copy()
     )
@@ -124,8 +128,8 @@ def _print_section(
 
 
 def main(top_n: int = 15, out: str | None = None) -> None:
-    print("Loading V3 combined dataset and scoring holdout…")
-    results = score_holdout()
+    print("Loading V3 combined dataset and scoring 2018-2021 in-sample…")
+    results = score_in_sample()
 
     trade_ids = results["trade_event_id"].astype(int).tolist()
     print(f"Fetching player names for {len(trade_ids)} trades…")
@@ -138,9 +142,9 @@ def main(top_n: int = 15, out: str | None = None) -> None:
 
     print()
     print("=" * 90)
-    print(f"  CASE STUDIES -- V3 Holdout {HOLDOUT_START}-{HOLDOUT_END}  (n={len(results)})")
+    print(f"  CASE STUDIES -- V3 IN-SAMPLE {FIRST_SEASON}-{LAST_SEASON}  (n={len(results)})")
     print("=" * 90)
-    print(f"  MAE: {mae:.3f} WAR    Directional accuracy: {hit_rate:.1%}")
+    print(f"  In-sample MAE: {mae:.3f} WAR    In-sample sign agreement: {hit_rate:.1%}")
 
     # 1. Highest-confidence wins (model optimistic and correct)
     true_pos = results[(results["predicted_mean"] > 0.5) & (results[OUTCOME] > 0.5)].sort_values(
@@ -195,7 +199,7 @@ def main(top_n: int = 15, out: str | None = None) -> None:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="V3 case studies (holdout 2018-2021).")
+    parser = argparse.ArgumentParser(description="V3 case studies (in-sample, 2018-2021).")
     parser.add_argument("--top-n", type=int, default=15, help="Rows per section.")
     parser.add_argument("--out", type=str, default=None, help="Optional CSV output path.")
     args = parser.parse_args()
