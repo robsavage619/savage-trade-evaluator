@@ -23,6 +23,7 @@ def conn() -> duckdb.DuckDBPyConnection:
     c.execute(
         "CREATE TABLE teams (mlb_team_id INTEGER, mlb_abbrev TEXT, bref_code TEXT, name TEXT)"
     )
+    c.execute("CREATE TABLE IF NOT EXISTS team_aliases (bref_code TEXT, mlb_team_id INTEGER)")
     c.execute(
         "INSERT INTO teams (mlb_team_id, mlb_abbrev, bref_code, name) VALUES "
         "(108, 'AAA', 'AAA', 'A'), (109, 'BBB', 'BBB', 'B')"
@@ -44,8 +45,8 @@ def conn() -> duckdb.DuckDBPyConnection:
         )
     c.execute(
         "CREATE OR REPLACE VIEW bwar_player_seasons AS SELECT * FROM (VALUES "
-        + ", ".join(f"({VET}, {y}, 2.0)" for y in range(2016, 2025))
-        + f", ({KID}, 2024, 0.1)) t(mlb_id, year_id, war)"
+        + ", ".join(f"({VET}, {y}, 2.0, 'AAA', 1)" for y in range(2016, 2025))
+        + f", ({KID}, 2024, 0.1, 'AAA', 1)) t(mlb_id, year_id, war, team_id, stint_id)"
     )
     c.execute(
         "CREATE TABLE mlb_free_agents (season INTEGER, mlb_player_id INTEGER, date_declared DATE, "
@@ -189,3 +190,17 @@ def test_a_trade_the_feed_files_that_day_is_conditional_not_refused(conn) -> Non
     _file(conn, "2024-08-26", KID, 108, 109, "2024-08-25")
     assert _check(conn, KID, when=date(2024, 8, 26)).status == "unverified"
     assert _check(conn, KID, sender="BBB", receiver="AAA", when=date(2024, 8, 26)).refusals
+
+
+def test_a_silent_record_is_judged_by_last_seasons_club_and_says_so(conn) -> None:
+    conn.execute("DELETE FROM transactions WHERE player_id = 1")
+    conn.execute(
+        "CREATE OR REPLACE VIEW bwar_player_seasons AS "
+        "SELECT 1 AS mlb_id, 2023 AS year_id, 2.0 AS war, 'AAA' AS team_id, 1 AS stint_id"
+    )
+    conn.execute("INSERT INTO mlb_people (mlb_player_id, full_name, source) VALUES (1, 'V', 't')")
+    right = _check(conn, VET)
+    assert right.status == "unverified" and "inferred" in right.assumptions[0]
+    wrong = _check(conn, VET, sender="BBB", receiver="AAA")
+    assert wrong.status == "refused" and "an inference" in wrong.refusals[0]
+    assert _check(conn, VET, sender="BBB", receiver="AAA", hypothetical=True).status == "unverified"

@@ -261,6 +261,7 @@ def check_trade(
     codes = {i: b for b, i in clubs.items()}
 
     holders = rights_holder.holders(conn, known, when, parent_map=parent_map)
+    holders = rights_holder.last_season_club(conn, holders, when)
     filed = _filed_trades(conn, known, when, parent_map)
     sent = {p for p in known if any(a == clubs.get(sender) for a, _ in filed.get(p, ()))}
     done = bool(known) and all(
@@ -272,6 +273,8 @@ def check_trade(
         who = f"{names[p]} ({p})"
         if h.state in ("unknown", "disputed"):
             assumed.append(f"{who} belongs to {sender} (record {h.state}: {h.evidence})")
+        elif h.state == "inferred" and h.team_id == clubs.get(sender):
+            assumed.append(f"{who} belongs to {sender}: inferred, he {h.evidence}")
         elif p in sent and (h.state, h.team_id) != ("held", clubs.get(sender)):
             was = codes.get(h.team_id, "no club") if h.team_id else "no club"
             assumed.append(
@@ -280,6 +283,12 @@ def check_trade(
             )
         elif h.state == "unsigned":
             contradiction.append(f"{who} is under no club's control since {h.date}")
+        elif h.state == "inferred":
+            contradiction.append(
+                f"{who} is not known to be {sender}'s: no transaction says who holds him, and he "
+                f"played for {codes.get(h.team_id, h.team_id)} last season (an inference; "
+                "--hypothetical overrides it)"
+            )
         elif h.team_id != clubs.get(sender):
             contradiction.append(
                 f"{who} belongs to {codes.get(h.team_id, h.team_id)}, not {sender} (since {h.date})"
