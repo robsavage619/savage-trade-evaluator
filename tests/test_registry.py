@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 import duckdb
@@ -10,7 +12,7 @@ import pytest
 from savage_trade_evaluator.modeling import registry
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
     from pathlib import Path
 
 SPEC = {"columns": ["displaced_war"], "transform": "additive"}
@@ -38,6 +40,58 @@ def conn(tmp_path: Path) -> Iterator[duckdb.DuckDBPyConnection]:
     c.close()
 
 
+def _commit(folder: Path, name: str, text: str) -> Path:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(folder), *args], check=True, capture_output=True)
+
+    if not (folder / ".git").exists():
+        git("init", "-q")
+        git("config", "user.email", "t@t")
+        git("config", "user.name", "t")
+    (folder / name).write_text(text)
+    git("add", name)
+    git("commit", "-q", "-m", name)
+    return folder / name
+
+
+@pytest.fixture
+def script(tmp_path: Path) -> Callable[..., Path]:
+    """A committed scoring script: 60 trades a fold, gain ``effect`` plus noise."""
+
+    def build(effect: float = 0.05, *, seed: int = 1, first: int = 2014, step: int = 1) -> Path:
+        text = f"""
+import numpy as np
+import pandas as pd
+
+def rows(split):
+    first = {first} if split == "folds" else 2022
+    rng = np.random.default_rng({seed})
+    season = np.repeat([first + {step} * i for i in range(4)], 60)
+    return pd.DataFrame({{"cluster": np.arange(240), "fold": season, "season": season,
+                         "d": {effect} + rng.normal(0, 0.1, 240)}})
+
+def gain(rows):
+    return rows["d"].mean()
+"""
+        return _commit(tmp_path, f"s{abs(hash((effect, seed, first, step)))}.py", text)
+
+    return build
+
+
+@pytest.fixture
+def in_2028(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz: Any = None) -> datetime:
+            return datetime(2028, 2, 1, tzinfo=UTC)
+
+    monkeypatch.setattr(registry, "datetime", Later)
+
+
+def _run(conn: duckdb.DuckDBPyConnection, run_id: int) -> dict[str, Any]:
+    return conn.execute("SELECT * FROM runs WHERE run_id = ?", [run_id]).df().iloc[0].to_dict()
+
+
 def test_identical_spec_is_refused_even_under_a_new_id(
     conn: duckdb.DuckDBPyConnection,
 ) -> None:
@@ -46,36 +100,86 @@ def test_identical_spec_is_refused_even_under_a_new_id(
         _file(conn, "q2", spec=reordered)
 
 
-def test_holdout_cannot_be_scored(conn: duckdb.DuckDBPyConnection) -> None:
+def test_an_honest_run_passes_and_is_bound_to_what_was_scored(conn, script) -> None:
+    path = script(0.05)
+    run = _run(conn, registry.score(conn, "q1", "folds", path))
+    assert run["passed"] and run["folds_better"] == 4 and run["n"] == 240
+    assert run["gain"] == pytest.approx(0.05, abs=0.02)
+    assert run["std_error"] == pytest.approx(0.1 / 240**0.5, rel=0.2)
+    assert run["script"] == path.name and len(run["rows_sha256"]) == len(run["code_sha256"]) == 64
+    again = _run(conn, registry.score(conn, "q1", "folds", path))
+    assert (again["gain"], again["std_error"]) == (run["gain"], run["std_error"])
+    assert again["rows_sha256"] == run["rows_sha256"]
+
+
+def test_nobody_can_hand_the_registry_a_result(conn, script, tmp_path) -> None:
+    assert not hasattr(registry, "close_run") and not hasattr(registry, "open_run")
+    path = script(0.0)
+    path.write_text(path.read_text().replace("0.0 +", "9.0 +"))
+    with pytest.raises(registry.RegistryError, match="commit"):
+        registry.score(conn, "q1", "folds", path)
+    assert conn.execute("SELECT count(*) FROM runs").fetchone() == (0,)
+    with pytest.raises(registry.RegistryError, match="supported needs"):
+        registry.conclude(conn, "q1", verdict="supported", lesson="it works")
+
+
+@pytest.mark.parametrize("first", [2018, 2022])
+def test_protected_seasons_are_refused_in_a_fold_run(conn, script, first) -> None:
+    with pytest.raises(registry.RegistryError, match="do not belong"):
+        registry.score(conn, "q1", "folds", script(0.05, first=first))
+    (error, passed) = conn.execute("SELECT error, passed FROM runs").fetchone()
+    assert "do not belong" in error and passed is False
+
+
+def test_holdout_is_never_scored(conn, script) -> None:
     with pytest.raises(registry.RegistryError, match="holdout"):
-        registry.open_run(conn, "q1", "holdout", "abc")  # type: ignore[arg-type]
+        registry.score(conn, "q1", "holdout", script())  # type: ignore[arg-type]
 
 
-def test_crashed_runs_spend_budget_until_it_is_gone(conn: duckdb.DuckDBPyConnection) -> None:
+def test_crashed_runs_spend_budget(conn, tmp_path) -> None:
+    broken = _commit(tmp_path, "broken.py", "def rows(split):\n    raise ValueError('diverged')\n")
     for _ in range(registry.YEARLY_TEST_BUDGET):
-        run_id = registry.open_run(conn, "q1", "folds", "abc")
-        registry.close_run(conn, run_id, error="fit diverged")
+        with pytest.raises(ValueError, match="diverged"):
+            registry.score(conn, "q1", "folds", broken)
     with pytest.raises(registry.RegistryError, match="budget"):
-        registry.open_run(conn, "q1", "folds", "abc")
+        registry.score(conn, "q1", "folds", broken)
 
 
-def test_one_look_at_sealed_data(conn: duckdb.DuckDBPyConnection) -> None:
-    registry.open_run(conn, "q1", "sealed", "abc")
+def test_an_early_sealed_look_is_refused_before_any_row_is_read(conn, script, tmp_path) -> None:
+    registry.score(conn, "q1", "folds", script(0.05))
+    marker = tmp_path / "read"
+    peek = _commit(tmp_path, "peek.py", f"open({str(marker)!r}, 'w').close()\n")
+    with pytest.raises(registry.RegistryError, match="before 2028-01-01"):
+        registry.score(conn, "q1", "sealed", peek)
+    assert not marker.exists()
+    assert registry.SEALED_OPENS["trade"] > date(2027, 11, 30)
+
+
+def test_one_sealed_look_and_only_after_a_fold_pass(conn, script, in_2028) -> None:
+    path = script(0.05)
+    with pytest.raises(registry.RegistryError, match="not passed its folds"):
+        registry.score(conn, "q1", "sealed", path)
+    registry.score(conn, "q1", "folds", path)
+    assert _run(conn, registry.score(conn, "q1", "sealed", path))["passed"]
     with pytest.raises(registry.RegistryError, match="one look"):
-        registry.open_run(conn, "q1", "sealed", "abc")
+        registry.score(conn, "q1", "sealed", path)
 
 
-def test_pass_needs_the_bonferroni_bar_and_three_folds(
-    conn: duckdb.DuckDBPyConnection,
-) -> None:
-    # z at alpha 0.0025 is about 2.81: a gain of 2.7 standard errors clears r65's
-    # old 99% bar (2.58) but not this one.
-    weak = registry.open_run(conn, "q1", "folds", "abc")
-    assert not registry.close_run(conn, weak, gain=0.027, std_error=0.01, folds_better=4)
-    strong_two_folds = registry.open_run(conn, "q1", "folds", "abc")
-    assert not registry.close_run(conn, strong_two_folds, gain=0.05, std_error=0.01, folds_better=2)
-    strong = registry.open_run(conn, "q1", "folds", "abc")
-    assert registry.close_run(conn, strong, gain=0.05, std_error=0.01, folds_better=3)
+def test_pass_needs_the_bonferroni_bar_and_three_folds(conn, script, tmp_path) -> None:
+    # z at alpha 0.0025 is about 2.81; this gain is near 2.4 standard errors.
+    weak = _run(conn, registry.score(conn, "q1", "folds", script(0.0155, seed=0)))
+    assert 0 < weak["gain"] / weak["std_error"] < 2.81 and not weak["passed"]
+    text = (
+        script(0.0)
+        .read_text()
+        .replace(
+            "0.0 + rng.normal(0, 0.1, 240)",
+            "np.where(season < 2016, 0.3, -0.01) + rng.normal(0, 0.01, 240)",
+        )
+    )
+    two = _run(conn, registry.score(conn, "q1", "folds", _commit(tmp_path, "two.py", text)))
+    assert two["gain"] / two["std_error"] > 2.81
+    assert two["folds_better"] == 2 and not two["passed"]
 
 
 def test_underpowered_question_is_refused(conn: duckdb.DuckDBPyConnection) -> None:
@@ -84,10 +188,9 @@ def test_underpowered_question_is_refused(conn: duckdb.DuckDBPyConnection) -> No
 
 
 def test_nothing_new_until_the_last_result_is_concluded(
-    conn: duckdb.DuckDBPyConnection,
+    conn: duckdb.DuckDBPyConnection, script
 ) -> None:
-    run_id = registry.open_run(conn, "q1", "folds", "abc")
-    registry.close_run(conn, run_id, gain=0.001, std_error=0.01, folds_better=1)
+    registry.score(conn, "q1", "folds", script(0.0))
     with pytest.raises(registry.RegistryError, match="conclude q1"):
         _file(conn, "q2", spec={"columns": ["x"]})
 
@@ -108,10 +211,9 @@ def test_nothing_new_until_the_last_result_is_concluded(
 
 
 def test_lessons_become_leads_and_untested_areas_rank_first(
-    conn: duckdb.DuckDBPyConnection,
+    conn: duckdb.DuckDBPyConnection, script
 ) -> None:
-    run_id = registry.open_run(conn, "q1", "folds", "abc")
-    registry.close_run(conn, run_id, gain=0.0, std_error=0.01, folds_better=0)
+    registry.score(conn, "q1", "folds", script(0.0))
     registry.add_lead(conn, "talent_aging", "does a real Marcel shrink the mover gap?", "rob")
     lesson_lead = registry.conclude(
         conn,
@@ -127,15 +229,16 @@ def test_lessons_become_leads_and_untested_areas_rank_first(
     assert leads[1]["lead_id"] == lesson_lead and leads[1]["source"] == "lesson"
 
 
-def test_scoreboard_grades_replication(conn: duckdb.DuckDBPyConnection) -> None:
-    fold = registry.open_run(conn, "q1", "folds", "abc")
-    registry.close_run(conn, fold, gain=0.05, std_error=0.01, folds_better=4)
-    sealed = registry.open_run(conn, "q1", "sealed", "abc")
-    registry.close_run(conn, sealed, gain=0.0, std_error=0.01)
+def test_scoreboard_grades_replication(conn, script, in_2028) -> None:
+    registry.score(conn, "q1", "folds", script(0.05))
+    registry.score(conn, "q1", "sealed", script(0.0))
 
     (row,) = registry.scoreboard(conn)
     assert row["fold_passes"] == 1 and row["sealed_looks"] == 1
     assert row["confirmed"] == 0 and row["replication_rate"] == 0.0
+    with pytest.raises(registry.RegistryError, match="confirmed needs"):
+        registry.conclude(conn, "q1", verdict="confirmed", lesson="x")
+    registry.conclude(conn, "q1", verdict="refuted", cause="chance", lesson="did not hold up")
 
 
 def test_scores_only_come_from_committed_code(tmp_path: Path) -> None:

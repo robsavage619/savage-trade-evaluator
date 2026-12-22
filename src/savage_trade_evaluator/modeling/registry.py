@@ -5,8 +5,9 @@ its own DuckDB file so the daily refresh's write lock on ``trades.db`` cannot bl
 
 Three loops are enforced here, not requested:
 
-- Scoring: a run is reserved before it is scored (``open_run``) and closed after
-  (``close_run``), so a crashed run still spends budget.
+- Scoring: ``score`` reserves a run, runs a committed script, computes the gain, its
+  error and the folds itself, and stores a hash of the rows. No caller can hand it a
+  number, and a crashed run still spends budget.
 - Learning: once a question has a result, nothing new can be filed until it is
   concluded with a verdict, a cause from ``CAUSES`` and a lesson (``conclude``).
   ``scoreboard`` reports how often fold passes survive the sealed look.
@@ -17,23 +18,36 @@ Three loops are enforced here, not requested:
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import subprocess
-from datetime import UTC, datetime
+import sys
+from datetime import UTC, date, datetime
+from pathlib import Path
 from statistics import NormalDist
 from typing import TYPE_CHECKING, Any, Literal
+
+import numpy as np
 
 from savage_trade_evaluator.config import DATA_DIR
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from types import ModuleType
 
     import duckdb
+    import pandas as pd
 
 REGISTRY_PATH = DATA_DIR / "duckdb" / "registry.db"
 YEARLY_TEST_BUDGET = 20
 FAMILY_ALPHA = 0.05
 MIN_FOLDS_BETTER = 3
+BOOTSTRAPS = 400
+
+# Per instrument: the seasons a fold run may score, and when its sealed data may be read.
+# A trade side from 2022 needs its T+5 season, 2027; a bench season needs only itself.
+FOLD_SEASONS = {"trade": range(2014, 2018), "bench": range(2011, 2026)}
+SEALED_SEASONS = {"trade": 2022, "bench": 2026}
+SEALED_OPENS = {"trade": date(2028, 1, 1), "bench": date(2027, 1, 1)}
 
 AREAS = ("talent_aging", "club_context", "contracts_prospects")
 VERDICTS = ("supported", "killed", "confirmed", "refuted")
@@ -86,6 +100,11 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 -- Which data a run read: a lab.db snapshot id or a trades.db stamp. Added after q001.
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS snapshot VARCHAR;
+-- What the registry itself scored. Empty on q001, which was closed from supplied numbers.
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS script VARCHAR;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS rows_sha256 VARCHAR;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS code_sha256 VARCHAR;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS fold_gains VARCHAR;
 -- A specialist proposes a lead for a scored test; the methodologist rules on it.
 CREATE SEQUENCE IF NOT EXISTS review_id_seq;
 CREATE TABLE IF NOT EXISTS reviews (
@@ -245,12 +264,20 @@ def conclude(
             same area with source ``lesson``.
 
     Raises:
-        RegistryError: Missing lesson, or missing cause on a negative verdict.
+        RegistryError: Missing lesson, missing cause on a negative verdict, or a verdict
+            the logged runs do not support.
     """
     if not lesson.strip():
         raise RegistryError("every verdict needs a lesson")
     if verdict in ("killed", "refuted") and cause is None:
         raise RegistryError(f"a {verdict} question needs a cause from {CAUSES}")
+    needs = {
+        "supported": ("folds", True), "confirmed": ("sealed", True),
+        "refuted": ("sealed", False),
+    }.get(verdict)  # fmt: skip
+    if needs and _last_result(conn, question_id, needs[0]) is not needs[1]:
+        outcome = "passed" if needs[1] else "failed"
+        raise RegistryError(f"{verdict} needs a {needs[0]} run that {outcome}; none is logged")
     row = conn.execute(
         "UPDATE questions SET verdict = ?, cause = ?, lesson = ?, concluded_at = ? "
         "WHERE question_id = ? RETURNING area",
@@ -435,71 +462,146 @@ def rule(
     )
 
 
-def open_run(
-    conn: duckdb.DuckDBPyConnection,
-    question_id: str,
-    split: Split,
-    git_sha: str,
-    snapshot: str | None = None,
-) -> int:
-    """Reserve a run before scoring. Returns the run id.
+def _last_result(conn: duckdb.DuckDBPyConnection, question_id: str, split: str) -> bool | None:
+    """Whether the newest finished, error-free run of a split passed; None without one."""
+    row = conn.execute(
+        "SELECT passed FROM runs WHERE question_id = ? AND split = ? AND error IS NULL "
+        "AND finished_at IS NOT NULL ORDER BY run_id DESC LIMIT 1",
+        [question_id, split],
+    ).fetchone()
+    return None if row is None else bool(row[0])
 
-    Raises:
-        RegistryError: Unknown question, holdout or other split, budget spent, or a
-            second look at sealed data.
-    """
+
+def _open_run(conn: duckdb.DuckDBPyConnection, question_id: str, split: str, script: Path) -> int:
+    """Reserve a run before any data is read. Returns the run id."""
     if split not in ("folds", "sealed"):
         raise RegistryError(
             f"split {split!r} is not scoreable; the 2018-2021 holdout is reported only"
         )
-    if not conn.execute("SELECT 1 FROM questions WHERE question_id = ?", [question_id]).fetchone():
-        raise RegistryError(f"{question_id} is not filed")
+    instrument = _instrument(conn, question_id)
+    sha = committed_sha(script)
     now = datetime.now(UTC)
     if split == "folds" and budget_left(conn, now.year) <= 0:
         raise RegistryError(f"{now.year} fold-test budget of {YEARLY_TEST_BUDGET} is spent")
-    if (
-        split == "sealed"
-        and conn.execute(
+    if split == "sealed":
+        if conn.execute(
             "SELECT 1 FROM runs WHERE question_id = ? AND split = 'sealed'", [question_id]
-        ).fetchone()
-    ):
-        raise RegistryError(f"{question_id} already had its one look at sealed data")
+        ).fetchone():
+            raise RegistryError(f"{question_id} already had its one look at sealed data")
+        if now.date() < SEALED_OPENS[instrument]:
+            raise RegistryError(
+                f"sealed {instrument} data cannot be read before {SEALED_OPENS[instrument]}"
+            )
+        if _last_result(conn, question_id, "folds") is not True:
+            raise RegistryError(f"{question_id} has not passed its folds")
     row = conn.execute(
-        "INSERT INTO runs (question_id, split, started_at, git_sha, snapshot) "
+        "INSERT INTO runs (question_id, split, started_at, git_sha, script) "
         "VALUES (?, ?, ?, ?, ?) RETURNING run_id",
-        [question_id, split, now, git_sha, snapshot],
+        [question_id, split, now, sha, script.name],
     ).fetchone()
     assert row is not None
     return int(row[0])
 
 
-def close_run(
-    conn: duckdb.DuckDBPyConnection,
-    run_id: int,
-    *,
-    gain: float | None = None,
-    std_error: float | None = None,
-    folds_better: int | None = None,
-    n: int | None = None,
-    error: str | None = None,
-) -> bool:
-    """Record a run's result, or its error, and return whether it passed the bar.
+def _instrument(conn: duckdb.DuckDBPyConnection, question_id: str) -> str:
+    row = conn.execute(
+        "SELECT spec_json FROM questions WHERE question_id = ?", [question_id]
+    ).fetchone()
+    if row is None:
+        raise RegistryError(f"{question_id} is not filed")
+    # The stricter seal applies to a spec that does not say.
+    instrument = json.loads(row[0]).get("instrument", "trade")
+    if instrument not in FOLD_SEASONS:
+        raise RegistryError(f"instrument {instrument!r} is not one of {tuple(FOLD_SEASONS)}")
+    return instrument
 
-    The bar is a one-sided z test of the pooled gain at ``per_test_alpha()`` and,
-    for fold runs, improvement in at least ``MIN_FOLDS_BETTER`` folds.
+
+def _load(script: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(f"_scored_{script.stem}", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _package_sha() -> str:
+    """Hash of every module of this package the run loaded."""
+    package = __name__.partition(".")[0]
+    files = {
+        name: Path(path).read_bytes()
+        for name, m in list(sys.modules.items())
+        if name.partition(".")[0] == package and (path := getattr(m, "__file__", None))
+    }
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        digest.update(name.encode() + b"\0" + files[name])
+    return digest.hexdigest()
+
+
+def _check_rows(rows: pd.DataFrame, split: str, instrument: str) -> None:
+    missing = {"cluster", "fold", "season"} - set(rows.columns)
+    if missing or rows.empty:
+        raise RegistryError(f"scored rows are empty or lack {sorted(missing)}")
+    seasons = {int(s) for s in rows["season"]}
+    if split == "folds":
+        wrong = sorted(seasons - set(FOLD_SEASONS[instrument]))
+    else:
+        wrong = sorted(s for s in seasons if s < SEALED_SEASONS[instrument])
+    if wrong:
+        raise RegistryError(f"seasons {wrong} do not belong in a {split} run")
+
+
+def score(conn: duckdb.DuckDBPyConnection, question_id: str, split: Split, script: Path) -> int:
+    """Run a committed script and log what the registry computes from it. Returns the run id.
+
+    The script defines ``rows(split)``, a frame with ``cluster`` (the unit resampled for
+    the error, such as a trade or a player), ``fold`` and ``season``, and ``gain(rows)``,
+    the improvement in the predicted direction on any subset of those rows. The registry
+    calls ``gain`` on all rows, on each fold and on resampled clusters. The bar is a
+    one-sided z test at ``per_test_alpha()`` and, for fold runs, a better score in at
+    least ``MIN_FOLDS_BETTER`` folds.
+
+    Raises:
+        RegistryError: The contract forbids the run, or its rows. A run that got as far
+            as reading data stays logged with its error and still counts.
     """
-    split_row = conn.execute("SELECT split FROM runs WHERE run_id = ?", [run_id]).fetchone()
-    if split_row is None:
-        raise RegistryError(f"run {run_id} does not exist")
-    passed = False
-    if error is None and gain is not None and std_error is not None and std_error > 0:
-        z = NormalDist().inv_cdf(1 - per_test_alpha())
-        passed = gain / std_error > z
-        if split_row[0] == "folds":
-            passed = passed and (folds_better or 0) >= MIN_FOLDS_BETTER
+    script = script.resolve()
+    run_id = _open_run(conn, question_id, split, script)
+    try:
+        module = _load(script)
+        rows = module.rows(split).reset_index(drop=True)
+        _check_rows(rows, split, _instrument(conn, question_id))
+        gain = float(module.gain(rows))
+        folds = {str(k): float(module.gain(g)) for k, g in rows.groupby("fold")}
+        std_error = _cluster_error(rows, module.gain)
+    except Exception as exc:
+        conn.execute(
+            "UPDATE runs SET finished_at = ?, passed = FALSE, error = ? WHERE run_id = ?",
+            [datetime.now(UTC), repr(exc), run_id],
+        )
+        raise
+    better = sum(g > 0 for g in folds.values())
+    passed = std_error > 0 and gain / std_error > NormalDist().inv_cdf(1 - per_test_alpha())
+    if split == "folds":
+        passed = passed and better >= MIN_FOLDS_BETTER
+    content = rows.to_csv(index=False).encode()
     conn.execute(
-        "UPDATE runs SET finished_at = ?, gain = ?, std_error = ?, folds_better = ?, "
-        "n = ?, passed = ?, error = ? WHERE run_id = ?",
-        [datetime.now(UTC), gain, std_error, folds_better, n, passed, error, run_id],
-    )
-    return passed
+        "UPDATE runs SET finished_at = ?, gain = ?, std_error = ?, folds_better = ?, n = ?, "
+        "passed = ?, rows_sha256 = ?, code_sha256 = ?, fold_gains = ? WHERE run_id = ?",
+        [
+            datetime.now(UTC), gain, std_error, better, len(rows), passed,
+            hashlib.sha256(content).hexdigest(), _package_sha(), json.dumps(folds), run_id,
+        ],
+    )  # fmt: skip
+    return run_id
+
+
+def _cluster_error(rows: pd.DataFrame, gain: Any) -> float:
+    """Bootstrap standard error of ``gain`` over whole clusters, from a fixed seed."""
+    rng = np.random.default_rng(20261129)
+    members = [np.asarray(ix) for ix in rows.groupby("cluster").indices.values()]
+    if len(members) < 2:
+        return 0.0
+    draws = (rng.integers(0, len(members), len(members)) for _ in range(BOOTSTRAPS))
+    gains = [gain(rows.iloc[np.concatenate([members[i] for i in d])]) for d in draws]
+    return float(np.std(gains, ddof=1))
