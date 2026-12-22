@@ -7,7 +7,7 @@ from datetime import date
 import duckdb
 import pytest
 
-from savage_trade_evaluator.storage.rights_holder import NO_EVIDENCE, holders
+from savage_trade_evaluator.storage.rights_holder import NO_EVIDENCE, PLACEHOLDER, holders
 
 SDP, NYY, SEA, EL_PASO = 135, 147, 136, 4904
 DEAL = date(2013, 7, 30)
@@ -101,3 +101,9 @@ def test_silence_is_unknown_and_known_basis_needs_storage(conn: duckdb.DuckDBPyC
     assert who(conn, date(2026, 12, 1), basis="known") == ("held", SDP)
     with pytest.raises(ValueError):
         who(conn, basis="guess")
+
+
+def test_cash_is_not_a_much_traded_player(conn: duckdb.DuckDBPyConnection) -> None:
+    move(conn, 1, "2012-01-05", "TR", NYY, SDP)
+    conn.execute("UPDATE transactions SET player_id = 0")
+    assert holders(conn, [0], DEAL, parent_map={}) == {0: PLACEHOLDER}

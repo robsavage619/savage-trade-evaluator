@@ -41,6 +41,7 @@ class Holder(NamedTuple):
     evidence: str
 
 
+PLACEHOLDER = Holder("unknown", None, None, "id 0 is cash or a player to be named, not a person")
 NO_EVIDENCE = Holder("unknown", None, None, "no rights transaction before the date")
 
 
@@ -66,7 +67,8 @@ def holders(
         parent_map: From ``learn_parent_map``, to share one map across many calls.
 
     Returns:
-        One ``Holder`` for every id asked about; ``NO_EVIDENCE`` where the feed says nothing.
+        One ``Holder`` for every id asked about; ``NO_EVIDENCE`` where the feed says nothing and
+        ``PLACEHOLDER`` for id 0, under which the feed files cash and players to be named later.
 
     Raises:
         ValueError: If ``basis`` is not one of the two.
@@ -119,4 +121,5 @@ def holders(
             state, team = "disputed", None
         return Holder(state, team, last, f"transaction {mine[-1][4]}")
 
-    return {pid: newest(legs[pid]) if pid in legs else NO_EVIDENCE for pid in ids}
+    out = {pid: newest(legs[pid]) if pid in legs else NO_EVIDENCE for pid in ids}
+    return out | {pid: PLACEHOLDER for pid in ids if pid <= 0}
