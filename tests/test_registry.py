@@ -61,13 +61,20 @@ def _commit(folder: Path, name: str, text: str) -> Path:
 def script(tmp_path: Path) -> Callable[..., Path]:
     """A committed scoring script: 60 trades a fold, gain ``effect`` plus noise."""
 
-    def build(effect: float = 0.05, *, seed: int = 1, first: int = 2014, step: int = 1) -> Path:
+    def build(
+        effect: float = 0.05,
+        *,
+        seed: int = 1,
+        first: int = 2014,
+        step: int = 1,
+        sealed: int = 2024,
+    ) -> Path:
         text = f"""
 import numpy as np
 import pandas as pd
 
 def rows(split):
-    first = {first} if split == "folds" else 2022
+    first = {first} if split == "folds" else {sealed}
     rng = np.random.default_rng({seed})
     season = np.repeat([first + {step} * i for i in range(4)], 60)
     return pd.DataFrame({{"cluster": np.arange(240), "fold": season, "season": season,
@@ -76,7 +83,7 @@ def rows(split):
 def gain(rows):
     return rows["d"].mean()
 """
-        return _commit(tmp_path, f"s{abs(hash((effect, seed, first, step)))}.py", text)
+        return _commit(tmp_path, f"s{abs(hash((effect, seed, first, step, sealed)))}.py", text)
 
     return build
 
@@ -89,6 +96,11 @@ def in_2028(monkeypatch: pytest.MonkeyPatch) -> None:
             return datetime(2028, 2, 1, tzinfo=UTC)
 
     monkeypatch.setattr(registry, "datetime", Later)
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(registry, "OPENED_BY_ROB", {"q1": "2028-02-01: open q1"}, raising=False)
 
 
 def _run(conn: duckdb.DuckDBPyConnection, run_id: int) -> dict[str, Any]:
@@ -158,7 +170,7 @@ def test_an_early_sealed_look_is_refused_before_any_row_is_read(conn, script, tm
     assert registry.SEALED_OPENS["trade"] > date(2027, 11, 30)
 
 
-def test_one_sealed_look_and_only_after_a_fold_pass(conn, script, in_2028) -> None:
+def test_one_sealed_look_and_only_after_a_fold_pass(conn, script, in_2028, opened) -> None:
     path = script(0.05)
     with pytest.raises(registry.RegistryError, match="not passed its folds"):
         registry.score(conn, "q1", "sealed", path)
@@ -254,7 +266,25 @@ def test_lessons_become_leads_and_untested_areas_rank_first(
     assert leads[1]["lead_id"] == lesson_lead and leads[1]["source"] == "lesson"
 
 
-def test_scoreboard_grades_replication(conn, script, in_2028) -> None:
+def test_the_date_alone_does_not_open_sealed_data(conn, script, tmp_path, in_2028) -> None:
+    registry.score(conn, "q1", "folds", script(0.05))
+    marker = tmp_path / "read"
+    peek = _commit(tmp_path, "peek.py", f"open({str(marker)!r}, 'w').close()\n")
+    with pytest.raises(registry.RegistryError, match="Rob has not opened"):
+        registry.score(conn, "q1", "sealed", peek)
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("first", [2022, 2023])
+def test_trade_classes_seen_on_december_16_cannot_confirm(
+    conn, script, in_2028, opened, first
+) -> None:
+    registry.score(conn, "q1", "folds", script(0.05))
+    with pytest.raises(registry.RegistryError, match="do not belong in a sealed run"):
+        registry.score(conn, "q1", "sealed", script(0.05, sealed=first))
+
+
+def test_scoreboard_grades_replication(conn, script, in_2028, opened) -> None:
     registry.score(conn, "q1", "folds", script(0.05))
     registry.score(conn, "q1", "sealed", script(0.0))
 
