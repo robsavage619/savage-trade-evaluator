@@ -221,7 +221,12 @@ def check_trade(
         refused.append(f"{receiver} is on both sides")
     names = _names(conn, player_ids)
     unknown = [p for p in player_ids if p not in names]
-    refused += [f"no player has id {p}" for p in unknown]
+    refused += [
+        f"no player has id {p}"
+        if p > 0
+        else "id 0 is the feed's placeholder for cash or a player to be named, not a player"
+        for p in unknown
+    ]
     known = [p for p in dict.fromkeys(player_ids) if p in names]
     if len(set(player_ids)) < len(player_ids):
         refused.append("a player is listed twice")

@@ -33,13 +33,14 @@ def conn() -> duckdb.DuckDBPyConnection:
         ("2023-03-01", FREE, "SFA", None, 108),
         ("2023-11-02", FREE, "DFA", 108, None),
         ("2024-08-20", KID, "SE", None, 108),
+        ("2024-06-01", 0, "TR", 109, 108),
     ]
     for i, (day, pid, code, frm, to) in enumerate(moves):
         c.execute(
             "INSERT INTO transactions (transaction_id, leg_index, date, type_code, from_team_id, "
             "to_team_id, player_id, player_name, season, source) "
             "VALUES (?, 0, ?, ?, ?, ?, ?, ?, ?, 't')",
-            [i, day, code, frm, to, pid, f"P{pid}", int(day[:4])],
+            [i, day, code, frm, to, pid, f"P{pid}" if pid else None, int(day[:4])],
         )
     c.execute(
         "CREATE OR REPLACE VIEW bwar_player_seasons AS SELECT * FROM (VALUES "
@@ -73,6 +74,7 @@ def test_a_real_deal_is_valid_and_its_control_ends_with_the_contract(conn) -> No
     ("ids", "kw", "why"),
     [
         ((GHOST,), {}, "no player has id 999"),
+        ((VET, 0), {}, "placeholder for cash or a player to be named"),
         ((VET,), {"receiver": "AAA"}, "both sides"),
         ((VET,), {"receiver": "AAA", "sender": "BBB"}, "belongs to AAA, not BBB"),
         ((FREE,), {}, "under no club's control"),
