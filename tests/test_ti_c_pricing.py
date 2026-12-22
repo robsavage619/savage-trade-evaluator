@@ -162,6 +162,39 @@ def test_too_few_comparables_returns_no_estimate_not_zero() -> None:
     assert est.p50 is None and est.missing_reason == "fewer_than_5_comparables"
 
 
+def test_a_rule_for_rentals_is_told_apart_from_prices_rising_for_everyone() -> None:
+    """Both worlds used to print the same kind of gap across agreements (A5-15)."""
+
+    def deals(only_rentals: bool, factor: float) -> pd.DataFrame:
+        rng = np.random.default_rng(8)
+        n = 400
+        d = pd.DataFrame({
+            "event_id": np.arange(n), "season": rng.choice([2018, 2019, 2023], n),
+            "acq_war": rng.normal(2.5, 0.8, n), "control_left_max": rng.choice([0.0, 3.0], n),
+            "pitcher_share": rng.choice([0.0, 1.0], n),
+            "deadline_gap_days": -rng.integers(0, 30, n), "n_acq": 1.0,
+        })  # fmt: skip
+        d["date"] = pd.to_datetime(d["season"].astype(str) + "-07-15")
+        d["price_war"] = 3 + 1.5 * d["acq_war"] + rng.normal(0, 0.6, n)
+        hit = (d["season"] == 2023) & ((d["control_left_max"] == 0) | (not only_rentals))
+        d.loc[hit, "price_war"] *= factor
+        return d
+
+    def read(d: pd.DataFrame) -> dict:
+        target = d.iloc[0].copy()
+        target["event_id"], target["season"], target["control_left_max"] = -1, 2024, 0.0
+        target["date"] = pd.Timestamp("2024-07-30")
+        out = ti_price.comparable_estimate(target, d).agreement
+        assert out is not None
+        return out
+
+    everyone, rentals, nobody = (read(deals(*w)) for w in ((False, 1.3), (True, 1.3), (True, 1.0)))
+    assert "both classes moved" in str(everyone["reading"])
+    assert "this class moved more" in str(rentals["reading"])
+    assert nobody["reading"] == "cannot tell"
+    assert ti_price.agreement_check(_deals().iloc[20], _deals()) is None  # too few deals
+
+
 def test_epoch_flag_marks_cross_agreement_comparables() -> None:
     pool = _deals(60)
     t = pool.iloc[55].copy()

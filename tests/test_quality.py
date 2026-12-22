@@ -28,6 +28,9 @@ def _db(
                 f"INSERT INTO {t.name} VALUES (2026, ?, ?, ?, ?, ?)",
                 [STALE if stale else NOW, 1.0, 162, 80, 60],
             )
+    # 30 clubs with 90 wins are 2,700 games.
+    for table, rate in q.WAR_PER_GAME.items():
+        conn.execute(f"UPDATE {table} SET war = ?", [rate * 27])
     conn.execute("DELETE FROM standings")
     for _ in range(clubs):
         conn.execute("INSERT INTO standings VALUES (2026, ?, 1.0, 100, 90, 72)", [NOW])
@@ -99,6 +102,17 @@ def test_shrinking_tables_and_falling_war_are_caught_against_the_last_good_run()
     assert {"no-shrink:bwar_batting", "bwar:war-only-grows", "standings:wins-only-grow"} <= _failed(
         gates
     )
+
+
+def test_a_changed_war_definition_is_caught_whichever_way_it_moves() -> None:
+    """WAR times 1.3 on the same rows used to pass, because only a fall was checked (A5-15)."""
+    for table in q.WAR_PER_GAME:
+        for factor, caught in ((1.3, True), (0.8, True), (1.03, False)):
+            conn = _db()
+            good = q.collect_metrics(conn, 2026)
+            conn.execute(f"UPDATE {table} SET war = war * {factor}")
+            failed = _failed(_run(conn, baseline=good)[1])
+            assert ({f"{table}:war per game", f"{table}:same yardstick"} <= failed) == caught
 
 
 def test_a_new_season_or_first_run_is_not_compared_to_nothing() -> None:

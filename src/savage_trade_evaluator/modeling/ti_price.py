@@ -25,6 +25,7 @@ import pandas as pd
 EPOCHS = ((2012, 2016, "2012-16"), (2017, 2021, "2017-21"), (2022, 2026, "2022-26"))
 DIST_DIMS = ("acq_war", "control_left_max", "pitcher_share", "deadline_gap_days", "n_acq")
 MIN_PRICE_COMPARABLES = 5
+MIN_CLASS_DEALS = 15  # each side of the agreement line, each class; resampling fewer misleads
 
 
 def epoch_of(season: int) -> str:
@@ -122,6 +123,70 @@ class Estimate:
     closest_effect: float | None = None
     median_distance: float | None = None
     missing_reason: str | None = None
+    agreement: dict[str, object] | None = None
+
+
+def agreement_check(
+    target: pd.Series, earlier: pd.DataFrame, reps: int = 1000, seed: int = 2026
+) -> dict[str, object] | None:
+    """Price change across the agreement line for the target's class and for the other class.
+
+    A rule written for rentals should move rentals only. When deals the rule does not touch
+    moved as much, the prices changed for another reason (the market, or how value is
+    measured), so the same comparison is made for both classes and between them.
+
+    Args:
+        target: The deal being priced.
+        earlier: Priced deals dated before it.
+        reps: Resamples of deals behind each interval.
+        seed: Generator seed.
+
+    Returns:
+        Percent change, 95% interval and counts for each class, the difference between the
+        two, and a reading of them; None when either class is thin on either side of the line.
+    """
+    d = earlier.dropna(subset=[*DIST_DIMS, "price_war"])
+    rental = (d["control_left_max"] <= 1).to_numpy()
+    now = (d["season"].map(epoch_of) == epoch_of(int(target["season"]))).to_numpy()
+    own = rental == bool(target["control_left_max"] <= 1)
+    cells = [own & ~now, own & now, ~own & ~now, ~own & now]
+    if min(int(c.sum()) for c in cells) < MIN_CLASS_DEALS:
+        return None
+    price = d["price_war"].to_numpy(dtype=float)
+    # What the deal looks like (forecast, control, role, date, players) is held fixed.
+    dims = np.column_stack([np.ones(len(d)), d[list(DIST_DIMS)].to_numpy(dtype=float)])
+    rng = np.random.default_rng(seed)
+    groups = [np.flatnonzero(c) for c in cells]
+    draws = np.empty((reps + 1, 2))
+    for i in range(reps + 1):
+        pick = groups if i == 0 else [rng.choice(g, len(g)) for g in groups]
+        for side in (0, 1):
+            before, after = pick[2 * side], pick[2 * side + 1]
+            rows = np.concatenate([before, after])
+            x = np.column_stack([dims[rows], np.arange(len(rows)) >= len(before)])
+            shift = np.linalg.lstsq(x, price[rows], rcond=None)[0][-1]
+            draws[i, side] = 100 * shift / price[before].mean()
+    gaps = np.column_stack([draws, draws[:, 0] - draws[:, 1]])
+    lo, hi = np.nanpercentile(gaps[1:], [2.5, 97.5], axis=0)
+    own_moved, other_moved, apart = ((lo > 0) | (hi < 0)).tolist()
+    if own_moved and apart:
+        reading = "this class moved more than deals the rule does not touch"
+    elif own_moved and other_moved:
+        reading = "both classes moved, so this is not evidence of a rule for one of them"
+    else:
+        reading = "cannot tell"
+    names = ("this_class_pct", "other_class_pct", "difference_pct")
+    return {
+        **{
+            n: {"value": round(float(gaps[0, j]), 1), "lo": round(float(lo[j]), 1),
+                "hi": round(float(hi[j]), 1)}
+            for j, n in enumerate(names)
+        },
+        "class": "rentals" if bool(target["control_left_max"] <= 1) else "controlled",
+        "n_this_class": [len(groups[0]), len(groups[1])],
+        "n_other_class": [len(groups[2]), len(groups[3])],
+        "reading": reading,
+    }  # fmt: skip
 
 
 def _wq(values: np.ndarray, weights: np.ndarray, q: float) -> float:
@@ -158,6 +223,7 @@ def comparable_estimate(
     priced = cand["price_war"].notna()
     excl["price_unresolved"] = int((~priced).sum())
     cand = cand[priced]
+    agreement = None if same_epoch_only else agreement_check(target, cand)
     if same_epoch_only:
         same = cand["season"].map(epoch_of) == epoch_of(int(target["season"]))
         excl["other_agreement_epoch"] = int((~same).sum())
@@ -170,6 +236,7 @@ def comparable_estimate(
             len(cand),
             exclusions=excl,
             missing_reason=f"fewer_than_{MIN_PRICE_COMPARABLES}_comparables",
+            agreement=agreement,
         )
     if scale is None:
         scale = pool[list(DIST_DIMS)].quantile(0.75) - pool[list(DIST_DIMS)].quantile(0.25)
@@ -205,4 +272,5 @@ def comparable_estimate(
         p50_without_closest=p50_wo,
         closest_effect=None if p50_wo is None else p50_wo - p50,
         median_distance=float(np.median(d)),
+        agreement=agreement,
     )
