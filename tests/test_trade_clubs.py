@@ -7,9 +7,10 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from savage_trade_evaluator.modeling import ti_labels
+from savage_trade_evaluator.modeling import features, ti_labels
 from savage_trade_evaluator.storage import (
     affiliate_parent,
+    db,
     outcome_views,
     schemas,
     teams,
@@ -125,3 +126,32 @@ def test_without_the_official_list_an_unknown_parent_says_so(
     assert conn.execute(
         "SELECT to_team_bref, receiver_basis FROM trade_player_unified WHERE mlb_player_id = 22"
     ).fetchall() == [(None, "parent unknown")]
+
+
+def test_a_club_keeps_its_features_through_a_change_of_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """bWAR prints the Marlins as FLA through 2011 and the Athletics as ATH from 2025."""
+    monkeypatch.setattr(db, "DUCKDB_PATH", tmp_path / "f.db")
+    with db.connect() as c:
+        schemas.initialize(c)
+        teams.initialize(c)
+        trade_views.create_all(c)
+        outcome_views.create_all(c)
+        rows = [("FLA", 2010, 5.0), ("FLA", 2011, 7.0), ("MIA", 2012, 3.0)]
+        rows += [("OAK", 2024, 4.0), ("ATH", 2025, 6.0), ("ATH", 2026, 8.0)]
+        for table in ("bwar_batting", "bwar_pitching"):
+            c.executemany(
+                f"INSERT INTO {table} (bref_id, mlb_id, team_id, year_id, stint_id, war, source) "
+                "VALUES ('a', 1, ?, ?, 1, ?, 't')",
+                rows,
+            )
+    features.compute_all()
+    with db.connect(read_only=True) as c:
+        got = c.execute(
+            "SELECT bref_code, season, org_dev_fit_hitting FROM team_season_features ORDER BY 1, 2"
+        ).fetchall()
+    assert [(b, s, None if w != w else w) for b, s, w in got] == [
+        ("MIA", 2010, None), ("MIA", 2011, 5.0), ("MIA", 2012, 7.0),
+        ("OAK", 2024, None), ("OAK", 2025, 4.0), ("OAK", 2026, 6.0),
+    ]  # fmt: skip

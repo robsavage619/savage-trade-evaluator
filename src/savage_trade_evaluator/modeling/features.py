@@ -78,15 +78,15 @@ def compute_all() -> int:
             WITH bat AS (
                 SELECT team_id AS bref_code, year_id AS season,
                        SUM(war) AS bat_war
-                FROM bwar_batting
-                WHERE team_id IS NOT NULL
+                FROM bwar_player_seasons
+                WHERE role = 'B' AND team_id IS NOT NULL
                 GROUP BY team_id, year_id
             ),
             pit AS (
                 SELECT team_id AS bref_code, year_id AS season,
                        SUM(war) AS pit_war
-                FROM bwar_pitching
-                WHERE team_id IS NOT NULL
+                FROM bwar_player_seasons
+                WHERE role = 'P' AND team_id IS NOT NULL
                 GROUP BY team_id, year_id
             )
             SELECT t.mlb_team_id AS team_id,
@@ -394,12 +394,12 @@ def compute_all() -> int:
             """
             WITH combined AS (
                 SELECT mlb_id, team_id AS bref_code, year_id AS season, salary, war
-                FROM bwar_batting
-                WHERE salary IS NOT NULL AND war IS NOT NULL AND mlb_id IS NOT NULL
+                FROM bwar_player_seasons
+                WHERE role = 'B' AND salary IS NOT NULL AND war IS NOT NULL AND mlb_id IS NOT NULL
                 UNION ALL
                 SELECT mlb_id, team_id AS bref_code, year_id AS season, salary, war
-                FROM bwar_pitching
-                WHERE salary IS NOT NULL AND war IS NOT NULL AND mlb_id IS NOT NULL
+                FROM bwar_player_seasons
+                WHERE role = 'P' AND salary IS NOT NULL AND war IS NOT NULL AND mlb_id IS NOT NULL
             ),
             deduped AS (
                 SELECT bref_code, season, mlb_id,

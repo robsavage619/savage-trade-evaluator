@@ -53,6 +53,10 @@ def _build(path: Path, monkeypatch: pytest.MonkeyPatch, bumped: set[int]) -> pd.
                 [(s, level(s + 1)) for s in SEASONS],
             )
         conn.execute("CREATE TABLE teams AS SELECT 135 AS mlb_team_id, 'SDP' AS bref_code")
+        conn.execute(
+            "CREATE OR REPLACE VIEW bwar_player_seasons AS SELECT 'B' AS role, * FROM bwar_batting "
+            "UNION ALL BY NAME SELECT 'P' AS role, * FROM bwar_pitching"
+        )
         for s in SEASONS:
             for table in ("bwar_batting", "bwar_pitching"):
                 conn.execute(
