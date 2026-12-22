@@ -1,4 +1,9 @@
-"""Trade-data summary statistics — answers Q-01/Q-02 empirically from V1 data."""
+"""Trade-data summary statistics — answers Q-01/Q-02 empirically from V1 data.
+
+:func:`war_outcome_window_summary` informs a modeling choice, so it stops at the last season whose
+outcomes are not sealed. The rest are plain look-ups of what is on record, with no forecast beside
+them, and cover every season.
+"""
 
 from __future__ import annotations
 
@@ -41,7 +46,7 @@ def trades_with_war_player(min_war_t_minus_1: float = 2.0) -> TradeScopeCount:
         rows = conn.execute(
             """
             SELECT trade_season, COUNT(DISTINCT trade_event_id)
-            FROM trade_player_war_window
+            FROM trade_player_war_record
             WHERE war_t_minus_1 >= ?
               AND from_team_bref IS NOT NULL AND to_team_bref IS NOT NULL
             GROUP BY trade_season ORDER BY trade_season
@@ -55,7 +60,7 @@ def trades_with_war_player(min_war_t_minus_1: float = 2.0) -> TradeScopeCount:
 
 
 def war_outcome_window_summary(window_years: int = 3) -> pd.DataFrame:
-    """Return one row per trade-leg with the sum of WAR over the post-trade outcome window."""
+    """One row per trade leg with its WAR over the window, for trades that are not sealed."""
     cols = ["war_t_with_receiver"] + [f"war_t_plus_{i}" for i in range(1, window_years + 1)]
     coalesce_sum = " + ".join(f"COALESCE({c}, 0)" for c in cols)
     with db.connect(read_only=True) as conn:
@@ -67,15 +72,15 @@ def war_outcome_window_summary(window_years: int = 3) -> pd.DataFrame:
                    {coalesce_sum} AS war_outcome_sum
             FROM trade_player_war_window
             WHERE from_team_bref IS NOT NULL AND to_team_bref IS NOT NULL
-              AND trade_season <= 2024 - ?
+              AND trade_season <= ?
             """,
-            [window_years],
+            [2024 - window_years],
         ).df()
     return df
 
 
 def biggest_dev_fit_jumps(season: int, top_n: int = 10) -> pd.DataFrame:
-    """Pitchers traded in `season` who saw the biggest K-percentile-rank jump after the trade."""
+    """Pitchers traded in `season` who saw the biggest K-percentile-rank jump after it."""
     with db.connect(read_only=True) as conn:
         df = conn.execute(
             """
@@ -89,7 +94,7 @@ def biggest_dev_fit_jumps(season: int, top_n: int = 10) -> pd.DataFrame:
                    whiff_percent_t_plus_1,
                    fb_spin_t_minus_1, fb_spin_t_plus_1,
                    curve_spin_t_minus_1, curve_spin_t_plus_1
-            FROM trade_player_arsenal_window
+            FROM trade_player_arsenal_record
             WHERE trade_season = ?
               AND k_percent_t_minus_1 IS NOT NULL
               AND k_percent_t_plus_1 IS NOT NULL

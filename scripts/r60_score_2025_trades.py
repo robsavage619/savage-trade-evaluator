@@ -1,6 +1,6 @@
 """R-60: Score 2025 trades — forward predictions with posterior uncertainty intervals.
 
-Phase 2 product output. Train V3 on all 2010-2024 realized outcomes, then
+Phase 2 product output. Train V3 on every realized outcome that is not sealed, then
 generate posterior predictive distributions for 2025 trades whose outcomes
 are not yet known (war_delta window T+2..T+5 = 2027-2031; dollar_surplus
 T+1..T+3 = 2026-2028).
@@ -39,6 +39,7 @@ import pandas as pd
 from savage_trade_evaluator.modeling.v2.features import (
     build_feature_matrix,
 )
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.modeling.v3 import (
     _SIGNED_LOG_OUTCOMES,
     V3_OUTCOME_FEATURES,
@@ -113,13 +114,13 @@ def score_outcome(
     combined: pd.DataFrame,
     features_2025: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Train on 2010-2024, predict posterior for 2025 trades.
+    """Train on unsealed trades, predict posterior for 2025 trades.
 
     Returns DataFrame with (trade_event_id, receiver_bref, mean, p10, p90, p50).
     """
     feature_cols = V3_OUTCOME_FEATURES[outcome]
 
-    # Train on full 2010-2024 history
+    # Sealed trades have empty outcomes, so the filter below leaves them out.
     logger.info("Fitting %s on %d training rows...", outcome, len(combined))
     train = combined[combined[outcome].notna()].copy()
     for col in feature_cols:
@@ -180,7 +181,7 @@ def print_scoreboard(merged: pd.DataFrame, top_n: int = 30) -> None:
     print()
     print(sep)
     print("R-60: 2025 MLB TRADE PREDICTIONS — POSTERIOR DISTRIBUTIONS")
-    print("Trained on 2010-2024 realized outcomes. Outcomes not yet known.")
+    print(f"Trained on 2010-{LAST_OPEN_SEASON} realized outcomes. Outcomes not yet known.")
     print(
         "war_delta = WAR surplus T+2..T+5 (2027-2031).  dollar_surplus = $/WAR surplus T+1..T+3 (2026-2028)."
     )
@@ -238,7 +239,7 @@ def main() -> None:
     features_2025 = load_2025_features()
     logger.info("2025 feature rows: %d", len(features_2025))
 
-    logger.info("Loading training data (2010-2024)...")
+    logger.info("Loading training data (2010-%d)...", LAST_OPEN_SEASON)
     combined = assemble_v3_combined()
     logger.info("Training rows: %d", len(combined))
 

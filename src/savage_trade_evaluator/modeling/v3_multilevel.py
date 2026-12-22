@@ -28,6 +28,7 @@ import pandas as pd
 import pymc as pm
 
 from savage_trade_evaluator.modeling.v2.backtest import _crps_empirical
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.modeling.v3 import (
     V3_OUTCOME_FEATURES,
     V3BacktestResult,
@@ -146,7 +147,7 @@ def predict_multilevel(fit: V3FitResult, df: pd.DataFrame) -> np.ndarray:
 def backtest_outcome_v3_multilevel(
     outcome: str,
     train_end_season: int = 2020,
-    test_end_season: int = 2024,
+    test_end_season: int = LAST_OPEN_SEASON,
     feature_cols: tuple[str, ...] | None = None,
     minimum_features_present: int | None = None,
     combined: pd.DataFrame | None = None,

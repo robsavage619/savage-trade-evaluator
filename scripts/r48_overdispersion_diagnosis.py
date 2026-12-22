@@ -222,8 +222,10 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    from savage_trade_evaluator.modeling.v2.outcomes import refuse_sealed
     from savage_trade_evaluator.modeling.v3 import assemble_v3_combined
 
+    refuse_sealed(2024)
     print("Loading assemble_v3_combined()...")
     combined = assemble_v3_combined()
     print(f"  {len(combined):,} rows loaded.")

@@ -50,7 +50,7 @@ def _build_profile_sql() -> str:
         JOIN team_regime_assignments ra
             ON ra.bref_code = tp.to_team_bref
            AND ra.season     = tp.trade_season
-        LEFT JOIN trade_player_war_window w
+        LEFT JOIN trade_player_war_record w
             ON  w.trade_event_id = tp.trade_event_id
             AND w.mlb_player_id  = tp.mlb_player_id
         LEFT JOIN chadwick_register cr ON cr.mlb_player_id = tp.mlb_player_id
@@ -70,7 +70,7 @@ def _build_profile_sql() -> str:
         JOIN team_regime_assignments ra
             ON ra.bref_code = tp.from_team_bref
            AND ra.season     = tp.trade_season
-        LEFT JOIN trade_player_war_window w
+        LEFT JOIN trade_player_war_record w
             ON  w.trade_event_id = tp.trade_event_id
             AND w.mlb_player_id  = tp.mlb_player_id
         LEFT JOIN chadwick_register cr ON cr.mlb_player_id = tp.mlb_player_id

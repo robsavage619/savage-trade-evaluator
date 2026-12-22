@@ -25,11 +25,20 @@ from savage_trade_evaluator.storage import db
 LAST_OPEN_SEASON = TRADE_SEAL_FROM - 1
 
 
-def _refuse_sealed(end_season: int) -> None:
-    """Stop before any outcome of a sealed trade is read (docs/EXPERIMENT_PROTOCOL.md)."""
+def refuse_sealed(end_season: int) -> None:
+    """Stop a fit or a test that asks for outcomes of sealed trades, naming the seasons.
+
+    Dropping them instead would let a one-season score be read as a four-season one
+    (docs/EXPERIMENT_PROTOCOL.md).
+
+    Raises:
+        ValueError: If ``end_season`` reaches a sealed trade season.
+    """
     if end_season > LAST_OPEN_SEASON:
+        sealed = ", ".join(str(y) for y in range(TRADE_SEAL_FROM, end_season + 1))
         raise ValueError(
-            f"outcomes of {TRADE_SEAL_FROM}+ trades are sealed; asked for trades to {end_season}"
+            f"trade outcomes for {sealed} are sealed; the last season open to a fit or test is"
+            f" {LAST_OPEN_SEASON}"
         )
 
 
@@ -117,7 +126,7 @@ def reset_dollar_per_war_cache() -> None:
 
 def build_outcomes_windowed(
     start_season: int = 1990,
-    end_season: int = 2024,
+    end_season: int = LAST_OPEN_SEASON,
     war_window_start: int = 1,
     war_window_end: int = 3,
 ) -> pd.DataFrame:
@@ -135,7 +144,11 @@ def build_outcomes_windowed(
         end_season: Last trade season to include.
         war_window_start: First T+N year to include (1=default, 2=skip transition year).
         war_window_end: Last T+N year to include (3=default, 5=longer window).
+
+    Raises:
+        ValueError: If ``end_season`` reaches a sealed trade season, or the window passes T+5.
     """
+    refuse_sealed(end_season)
     if war_window_end > 5:
         msg = "war_window_end > 5 not supported (view only has T+5)"
         raise ValueError(msg)
@@ -235,7 +248,7 @@ def build_captured_war(
     Raises:
         ValueError: If ``end_season`` reaches a sealed trade season.
     """
-    _refuse_sealed(end_season)
+    refuse_sealed(end_season)
     with db.connect(read_only=True) as conn:
         df = conn.execute(
             f"""
@@ -266,7 +279,7 @@ def build_outcomes(start_season: int = 1990, end_season: int = LAST_OPEN_SEASON)
     Raises:
         ValueError: If ``end_season`` reaches a sealed trade season.
     """
-    _refuse_sealed(end_season)
+    refuse_sealed(end_season)
     dollar_per_war = compute_empirical_dollar_per_war()
     values_clause = ", ".join(f"({y}, {v})" for y, v in dollar_per_war.items())
 
@@ -368,7 +381,7 @@ def build_outcomes_fg(start_season: int = 2010, end_season: int = LAST_OPEN_SEAS
     Raises:
         ValueError: If ``end_season`` reaches a sealed trade season.
     """
-    _refuse_sealed(end_season)
+    refuse_sealed(end_season)
     with db.connect(read_only=True) as conn:
         df = conn.execute(
             f"""

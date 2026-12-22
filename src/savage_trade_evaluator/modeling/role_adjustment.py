@@ -21,6 +21,7 @@ import logging
 import numpy as np
 import pandas as pd
 
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.storage import db
 
 logger = logging.getLogger(__name__)
@@ -31,6 +32,8 @@ DEPLOYMENT_COLS: tuple[str, ...] = ("bf_delta", "lev_delta")
 
 def build_pitcher_deployment_deltas() -> pd.DataFrame:
     """Assemble per-traded-pitcher deployment change, WAR change, and receiver GM.
+
+    Trades through ``LAST_OPEN_SEASON`` only: :func:`role_adjust` fits on these rows.
 
     Deployment comes from Retrosheet play-by-play (``retrosheet_game_appearances``),
     bridged to MLBAM ids via ``chadwick_register``. Pre window is the season before
@@ -68,8 +71,9 @@ def build_pitcher_deployment_deltas() -> pd.DataFrame:
             SELECT mlb_player_id, trade_season, to_team_bref,
                    war_t_minus_1, war_t_plus_1
             FROM trade_player_war_window
-            WHERE mlb_player_id IS NOT NULL
-            """
+            WHERE mlb_player_id IS NOT NULL AND trade_season <= ?
+            """,
+            [LAST_OPEN_SEASON],
         ).df()
         gm = conn.execute(
             """

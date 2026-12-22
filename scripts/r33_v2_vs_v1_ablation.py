@@ -27,12 +27,14 @@ from savage_trade_evaluator.modeling.v2.backtest import (
     assemble_combined,
     backtest_outcome,
 )
+from savage_trade_evaluator.modeling.v2.outcomes import refuse_sealed
 
 
 def _impute_and_split(
     outcome: str, train_end: int = 2020, test_end: int = 2024, min_present: int = 5
 ) -> tuple[pd.DataFrame, pd.DataFrame, tuple[str, ...]]:
     feature_cols = OUTCOME_FEATURES[outcome]
+    refuse_sealed(test_end)
     combined = assemble_combined()
     combined = combined[combined[outcome].notna()].copy()
     present = combined[list(feature_cols)].notna().sum(axis=1)

@@ -96,17 +96,17 @@ def export_trade(conn: duckdb.DuckDBPyConnection, trade_id: int) -> dict[str, An
         "legs": legs,
         "war_window": _rows(
             conn,
-            "SELECT * FROM trade_player_war_window WHERE trade_event_id = ?",
+            "SELECT * FROM trade_player_war_record WHERE trade_event_id = ?",
             [trade_id],
         ),
         "arsenal_window": _rows(
             conn,
-            "SELECT * FROM trade_player_arsenal_window WHERE trade_event_id = ?",
+            "SELECT * FROM trade_player_arsenal_record WHERE trade_event_id = ?",
             [trade_id],
         ),
         "pitch_movement_window": _rows(
             conn,
-            "SELECT * FROM trade_player_pitch_movement_window WHERE trade_event_id = ?",
+            "SELECT * FROM trade_player_pitch_movement_record WHERE trade_event_id = ?",
             [trade_id],
         ),
         "demographics": _rows(
@@ -190,7 +190,7 @@ def export_org_landscape(conn: duckdb.DuckDBPyConnection) -> dict[str, Any]:
         SELECT team_bref,
                AVG(surplus) AS mean_surplus_3yr,
                COUNT(*) AS n_trades
-        FROM naive_baseline_results
+        FROM naive_baseline_open
         WHERE outcome_window_years = 3
         GROUP BY team_bref
         ORDER BY team_bref
@@ -221,7 +221,7 @@ def export_gm_regimes(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
                    n.surplus,
                    n.war_received,
                    n.war_given_up
-            FROM naive_baseline_results n
+            FROM naive_baseline_open n
             JOIN decision_maker d
               ON d.team_bref = n.team_bref AND d.season = n.trade_season
             WHERE n.outcome_window_years = 3 AND d.gm_name IS NOT NULL
@@ -270,7 +270,7 @@ def export_trade_index(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
         """
         WITH player_war AS (
             SELECT trade_event_id, SUM(ABS(COALESCE(war_t_plus_1, 0))) AS total_war_flow
-            FROM trade_player_war_window
+            FROM trade_player_war_record
             GROUP BY trade_event_id
         )
         SELECT e.trade_event_id,

@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from savage_trade_evaluator.modeling.production_fit import get_fit
+from savage_trade_evaluator.modeling.v2.outcomes import refuse_sealed
 from savage_trade_evaluator.modeling.v3 import (
     V3_OUTCOME_FEATURES,
     _crps_empirical,  # type: ignore[attr-defined]
@@ -45,6 +46,7 @@ CLIP_DOLLAR = 200e6
 
 def _build_raw_test(outcome: str, cols: tuple[str, ...]) -> pd.DataFrame:
     """Return the raw (un-imputed) test rows with NaN intact."""
+    refuse_sealed(BACKTEST_TEST_END)
     combined = assemble_v3_combined()
     # Keep only rows where the outcome label exists and at least MIN_FEATURES_PRESENT features are present.
     combined = combined[combined[outcome].notna()].copy()

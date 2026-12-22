@@ -38,6 +38,7 @@ from savage_trade_evaluator.modeling.v2.features import (
     ACQUIRED_PLAYER_FEATURES,
     ALL_FEATURES,
 )
+from savage_trade_evaluator.modeling.v2.outcomes import refuse_sealed
 
 
 def _impute_and_split(
@@ -47,6 +48,7 @@ def _impute_and_split(
     test_end: int = 2024,
     min_present: int = 3,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    refuse_sealed(test_end)
     combined = assemble_combined()
     combined = combined[combined[outcome].notna()].copy()
     present = combined[list(feature_cols)].notna().sum(axis=1)

@@ -29,7 +29,11 @@ from savage_trade_evaluator.modeling.v2.multilevel import (
     coefficient_summary,
     fit_multilevel_v2,
 )
-from savage_trade_evaluator.modeling.v2.outcomes import build_outcomes
+from savage_trade_evaluator.modeling.v2.outcomes import (
+    LAST_OPEN_SEASON,
+    build_outcomes,
+    refuse_sealed,
+)
 
 # Map outcome name → which feature subset is meaningful for it.
 # This drives feature selection per outcome (per D-27).
@@ -59,6 +63,8 @@ class V2BacktestResult:
 def assemble_combined(outcomes_df: pd.DataFrame | None = None) -> pd.DataFrame:
     """Build features + outcomes joined on (trade_event_id, receiver_bref).
 
+    Sealed trades keep their features, so they can be forecast, with empty outcomes.
+
     Args:
         outcomes_df: Optional pre-built outcomes DataFrame. If None, calls
             ``build_outcomes()`` with defaults. Pass a custom outcomes frame to
@@ -70,21 +76,24 @@ def assemble_combined(outcomes_df: pd.DataFrame | None = None) -> pd.DataFrame:
     merged = features_df.merge(
         outcomes_df,
         on=["trade_event_id", "receiver_bref", "trade_season"],
-        how="inner",
+        how="left",
+        indicator="_has_outcome",
     )
-    return merged
+    keep = (merged["_has_outcome"] == "both") | (merged["trade_season"] > LAST_OPEN_SEASON)
+    return merged.loc[keep].drop(columns="_has_outcome").reset_index(drop=True)
 
 
 def backtest_outcome(
     outcome: str,
     train_end_season: int = 2020,
-    test_end_season: int = 2024,
+    test_end_season: int = LAST_OPEN_SEASON,
     minimum_features_present: int | None = None,
 ) -> V2BacktestResult:
     """Run one outcome's full backtest pipeline.
 
     Returns V2BacktestResult with fit, predictions, and metrics.
     """
+    refuse_sealed(max(train_end_season, test_end_season))
     feature_cols = OUTCOME_FEATURES[outcome]
     combined = assemble_combined()
 
