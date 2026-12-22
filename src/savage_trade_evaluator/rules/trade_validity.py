@@ -117,7 +117,7 @@ def _filed_trades(
     return out
 
 
-def _on_40man_this_season(conn: duckdb.DuckDBPyConnection, pid: int, when: date) -> bool:
+def on_40man_this_season(conn: duckdb.DuckDBPyConnection, pid: int, when: date) -> bool:
     """Whether he had held a 40-man spot in ``when``'s season by that date.
 
     An MLB season line counts unless his contract was selected on or after ``when``, which means
@@ -298,7 +298,7 @@ def check_trade(
     if window == "unknown":
         assumed.append(f"trades are open on {when}: no deadline is recorded for {when.year}")
     elif window != "open":
-        rostered = [p for p in known if _on_40man_this_season(conn, p, when)]
+        rostered = [p for p in known if on_40man_this_season(conn, p, when)]
         if rostered and window == "waivers":
             assumed.append(f"waivers cleared: {when} is after the {deadline} deadline")
         elif rostered:
