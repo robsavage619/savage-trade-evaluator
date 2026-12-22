@@ -46,21 +46,21 @@ def _j(o: Any) -> Any:
 
 
 def ledger_block(case: Case, ledger_dir: Path, snapshot_id: str) -> dict[str, Any]:
-    """The A-ledger event for the case, replayed as of the day before and the day of the deal."""
-    ev = next(
-        e
-        for e in map(json.loads, (ledger_dir / "ledger_events.jsonl").open())
-        if e["event_id"] == case.event_id
-    )
-    legs = [
+    """The ledger's record of the deal as it read on the day, and how much was known the day before.
+
+    A leg can hold several versions, one per wording the feed gave. Later wordings are not used.
+    """
+    every = [
         lg
         for lg in map(json.loads, (ledger_dir / "ledger_legs.jsonl").open())
         if lg["event_id"] == case.event_id
     ]
     eve = date.fromisoformat(case.deal_date).toordinal() - 1
-    prior = date.fromordinal(eve).isoformat()
-    before = trade_ledger.replay_as_of(legs, prior)
-    on_day = trade_ledger.replay_as_of(legs, case.deal_date)
+    before = trade_ledger.replay_as_of(every, date.fromordinal(eve).isoformat())
+    on_day = trade_ledger.replay_as_of(every, case.deal_date)
+    assert on_day, f"deal {case.event_id} is not on record by {case.deal_date}"
+    ev = on_day[0]
+    legs = trade_ledger.visible_legs(every, case.deal_date)
     target = next(lg for lg in legs if lg["player_id"] == case.player_id)
     assert ev["snapshot_id"] == snapshot_id, "ledger and snapshot differ"
     return {

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import date, timedelta
 from typing import Any, cast
@@ -14,6 +15,7 @@ import pytest
 from savage_trade_evaluator.replay import data as D  # noqa: N812
 from savage_trade_evaluator.replay import page, run
 from savage_trade_evaluator.replay.cases import PEREZ
+from savage_trade_evaluator.storage import trade_ledger
 from savage_trade_evaluator.storage.schemas import DDL_STATEMENTS
 
 pytest.importorskip("padres_analytics.study.rotation")
@@ -339,3 +341,33 @@ def test_subsequent_war_adds_a_pitchers_hitting_to_his_pitching() -> None:
         "'SDP' team_id, 10 gs, 20 ra"
     )
     assert [r["war"] for r in run.retrospective(c, PEREZ)] == [0.9]
+
+
+def test_the_deal_is_read_as_it_stood_on_its_day(tmp_path) -> None:
+    text = (
+        "Pittsburgh Pirates traded LHP Martín Pérez to San Diego Padres for LHP Ronaldys Jimenez."
+    )
+    day = date.fromisoformat(PEREZ.deal_date)
+
+    def row(leg: int, pid: int, name: str, frm: Any, to: Any) -> dict[str, Any]:
+        return {
+            "transaction_id": PEREZ.event_id, "leg_index": leg, "date": day, "effective_date": day,
+            "resolution_date": None, "description": text, "from_team_id": frm.mlb_id,
+            "from_team_name": None, "to_team_id": to.mlb_id, "to_team_name": None,
+            "player_id": pid, "player_name": name, "season": 2024, "source": "t",
+            "ingested_at": None,
+        }  # fmt: skip
+
+    legs = trade_ledger.build_event_legs(
+        [
+            row(0, PEREZ.player_id, "Martín Pérez", PEREZ.seller, PEREZ.buyer),
+            row(1, PEREZ.surrendered_ids[0], "Ronaldys Jimenez", PEREZ.buyer, PEREZ.seller),
+        ],
+        "snap",
+    )
+    later = {**legs[0], "version": 2, "known_date": "2025-03-01", "to_club": 147}
+    path = tmp_path / "ledger_legs.jsonl"
+    path.write_text("\n".join(json.dumps(x, default=str) for x in [later, *legs]))
+    led = run.ledger_block(PEREZ, tmp_path, "snap")
+    assert led["player_leg"]["to_club"] == PEREZ.buyer.mlb_id
+    assert len(led["legs"]) == 2 and led["visible_before_deal_day"] == 0
