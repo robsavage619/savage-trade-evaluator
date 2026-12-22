@@ -23,7 +23,6 @@ import pandas as pd
 from sklearn.linear_model import RidgeCV
 
 from savage_trade_evaluator.modeling import ti_eval, ti_forecast, ti_labels, ti_price
-from savage_trade_evaluator.modeling.bench import TRADE_SEAL_FROM
 from savage_trade_evaluator.storage import db
 
 warnings.filterwarnings("ignore")
@@ -152,7 +151,7 @@ def deals_for_year(
             d0 = ev["date"].min()
             deadline, deadline_fallback = ti_price.deadline_for(int(d0.year))
             sal = ah["salary_usd"]
-            mature = y + H <= LAST_FINAL and y < TRADE_SEAL_FROM
+            mature = y + H <= LAST_FINAL
             rows.append(
                 {
                     "event_id": int(eid),

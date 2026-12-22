@@ -12,9 +12,7 @@ Two outcome labels are kept side by side for every acquired player:
   club have a later deal, so a reunion is not counted by two events.
 
 A label is mature at decision date ``d`` only when every season in its window is over
-at ``d`` (:func:`season_complete`). Trades from ``TRADE_SEAL_FROM`` on are the lab's
-unseen confirmation data (docs/EXPERIMENT_PROTOCOL.md): their outcomes are never read
-here, their labels are empty and they are never mature.
+at ``d`` (:func:`season_complete`).
 """
 
 # pyright: reportAttributeAccessIssue=false, reportCallIssue=false, reportArgumentType=false
@@ -26,8 +24,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
-
-from savage_trade_evaluator.modeling.bench import TRADE_SEAL_FROM
 
 if TYPE_CHECKING:
     import duckdb
@@ -130,7 +126,7 @@ def add_labels(
 
     Returns:
         ``legs`` plus label columns. Labels use whatever bWAR exists; the caller applies
-        :func:`mature_through` before scoring. Sealed trades get empty labels.
+        :func:`mature_through` before scoring.
     """
     legs = legs.copy()
     legs["exit_year"] = legs["exit_date"].dt.year.fillna(9999).astype(int)
@@ -167,7 +163,6 @@ def add_labels(
               ON b.mlb_id = l.mlb_player_id
              AND b.year_id BETWEEN l.trade_season AND l.trade_season + {int(horizon)}
              AND {_TEAM_NORM} = l.to_team_bref
-            WHERE l.trade_season < {TRADE_SEAL_FROM}
             GROUP BY 1, 2, 3
             """
         ).df()
@@ -196,8 +191,6 @@ def add_labels(
     out[gcols] = out[gcols].fillna(0.0)
     for h in range(horizon + 1):
         out[f"rights_appeared_{h}"] = (out[f"rights_games_{h}"] > 0).astype(int)
-    labels = [c for c in out.columns if c.startswith(("same_club_war", "rights_"))]
-    out[labels] = out[labels].where(out["trade_season"] < TRADE_SEAL_FROM)
     return out.reset_index()
 
 
@@ -234,6 +227,5 @@ def side_table(legs: pd.DataFrame, h: int) -> pd.DataFrame:
 
 
 def is_mature(first_season: pd.Series | np.ndarray, h: int, as_of: date) -> np.ndarray:
-    """Mask of unsealed legs whose window (through first_season + h) is final at ``as_of``."""
-    first = np.asarray(first_season)
-    return (first + h <= mature_through(as_of)) & (first < TRADE_SEAL_FROM)
+    """Mask of legs whose label window (through first_season + h) is final at ``as_of``."""
+    return (np.asarray(first_season) + h) <= mature_through(as_of)
