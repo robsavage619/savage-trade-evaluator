@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections import defaultdict
-from datetime import date
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -26,6 +26,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 SOURCE = "mlb-stats-api"
+KEEP_SHARE = 0.90  # a season reply with fewer of its stored legs than this is short, not news
 HTTP_TIMEOUT_SECONDS = 30.0
 
 
@@ -133,33 +134,156 @@ def _normalize_all(raw_rows: list[dict[str, Any]], season: int) -> list[dict[str
     return normalized
 
 
-def upsert(conn: duckdb.DuckDBPyConnection, rows: list[dict[str, Any]]) -> int:
-    """Insert transaction rows into DuckDB, ignoring primary-key conflicts.
+_ID = ("transaction_id", "leg_index")
+_CONTENT = (
+    "date",
+    "effective_date",
+    "resolution_date",
+    "type_code",
+    "type_desc",
+    "description",
+    "from_team_id",
+    "from_team_name",
+    "to_team_id",
+    "to_team_name",
+    "player_id",
+    "player_name",
+)
+_COLUMNS = (*_ID, *_CONTENT, "season", "source")
+
+
+def _content(row: dict[str, Any]) -> tuple[Any, ...]:
+    return tuple(row[c] for c in _CONTENT)
+
+
+def _pair(
+    held: list[dict[str, Any]], got: list[dict[str, Any]], season: int
+) -> tuple[list[tuple[dict[str, Any], dict[str, Any]]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Match one event's stored legs to the reply's: (changed pairs, stored only, reply only).
+
+    The feed returns an event's legs in no fixed order, so position proves nothing. Identical legs
+    pair first, then the same player, then what is left in order. An id can span New Year, and a
+    season's reply says nothing about the other season's legs, so those never change or go.
+    """
+    held, got = list(held), list(got)
+    changed: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    for new in list(got):
+        old = next((h for h in held if _content(h) == _content(new)), None)
+        if old is not None:
+            held.remove(old)
+            got.remove(new)
+    held = [h for h in held if h["season"] == season]
+    for new in list(got):
+        old = next(
+            (h for h in held if new["player_id"] and h["player_id"] == new["player_id"]), None
+        )
+        if old is not None:
+            changed.append((old, new))
+            held.remove(old)
+            got.remove(new)
+    n = min(len(held), len(got))
+    changed.extend(zip(held[:n], got[:n], strict=True))
+    return changed, held[n:], got[n:]
+
+
+def upsert(
+    conn: duckdb.DuckDBPyConnection,
+    rows: list[dict[str, Any]],
+    *,
+    seen_at: datetime | None = None,
+) -> dict[str, int]:
+    """Make ``transactions`` match one whole season's reply, keeping every earlier wording.
+
+    A changed or dropped leg is copied to ``transaction_history`` before it is touched, so the
+    trade ledger can still say what the feed said before.
 
     Args:
         conn: Open DuckDB connection (schema already initialized).
-        rows: Normalized rows from ``_normalize``.
+        rows: Every normalized row of one season's reply, from ``_normalize_all``.
+        seen_at: When the reply was read. Defaults to now.
 
     Returns:
-        Number of rows actually inserted (excluding conflicts).
+        Legs ``added``, ``corrected`` and ``withdrawn``.
+
+    Raises:
+        ValueError: If the rows are not from one season.
+        RuntimeError: If the reply holds under 90 percent of the season's stored legs. That is a
+            short reply, not a mass withdrawal, and nothing is written.
     """
+    done = {"added": 0, "corrected": 0, "withdrawn": 0}
     if not rows:
-        return 0
+        return done
+    if len({r["season"] for r in rows}) != 1:
+        raise ValueError("upsert takes one season's whole reply at a time")
+    season = rows[0]["season"]
+    now = seen_at or datetime.now()
+    cur = conn.execute(
+        f"SELECT {', '.join(_COLUMNS)} FROM transactions WHERE source = ? AND (season = ? "
+        "OR transaction_id IN (SELECT unnest(?::BIGINT[]))) ORDER BY transaction_id, leg_index",
+        [SOURCE, season, sorted({r["transaction_id"] for r in rows})],
+    )
+    stored: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for tup in cur.fetchall():
+        row: dict[str, Any] = dict(zip(_COLUMNS, tup, strict=True))
+        stored[row["transaction_id"]].append(row)
+    before = sum(h["season"] == season for legs in stored.values() for h in legs)
+    if len(rows) < KEEP_SHARE * before:
+        raise RuntimeError(f"season {season}: reply of {len(rows)} legs over {before} stored, kept")
+    reply: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        reply[r["transaction_id"]].append(r)
 
-    columns = list(rows[0].keys())
-    column_list = ", ".join(columns)
-    df = pd.DataFrame(rows, columns=columns)
-
-    conn.register("_staging_transactions", df)
-    try:
-        conn.execute(
-            f"INSERT INTO transactions ({column_list}) "
-            f"SELECT {column_list} FROM _staging_transactions "
-            f"ON CONFLICT (transaction_id, leg_index) DO NOTHING"
+    corrected: list[tuple[dict[str, Any], dict[str, Any]]] = []
+    withdrawn: list[dict[str, Any]] = []
+    added: list[dict[str, Any]] = []
+    for tid in stored.keys() | reply.keys():
+        held = stored.get(tid, [])
+        changed, gone, new = _pair(held, reply.get(tid, []), season)
+        corrected += changed
+        withdrawn += gone
+        used = (
+            conn.execute(
+                "SELECT max(leg_index) FROM transaction_history WHERE transaction_id = ?", [tid]
+            ).fetchone()
+            if new and held
+            else None
         )
-    finally:
-        conn.unregister("_staging_transactions")
-    return len(rows)
+        top = max([h["leg_index"] for h in held] + [(used and used[0]) or -1], default=-1)
+        added += [{**r, "leg_index": top + 1 + i} for i, r in enumerate(new)]
+
+    conn.execute("BEGIN")
+    try:
+        for old in [o for o, _ in corrected] + withdrawn:
+            conn.execute(
+                f"INSERT INTO transaction_history ({', '.join(_COLUMNS)}, ingested_at, "
+                f"superseded_at) SELECT {', '.join(_COLUMNS)}, ingested_at, ? FROM transactions "
+                "WHERE transaction_id = ? AND leg_index = ?",
+                [now, old["transaction_id"], old["leg_index"]],
+            )
+        for old, new in corrected:
+            conn.execute(
+                f"UPDATE transactions SET {', '.join(f'{c} = ?' for c in _CONTENT)}, "
+                "ingested_at = ? WHERE transaction_id = ? AND leg_index = ?",
+                [*_content(new), now, old["transaction_id"], old["leg_index"]],
+            )
+        for old in withdrawn:
+            conn.execute(
+                "DELETE FROM transactions WHERE transaction_id = ? AND leg_index = ?",
+                [old["transaction_id"], old["leg_index"]],
+            )
+        if added:
+            df = pd.DataFrame([{**r, "ingested_at": now} for r in added])
+            names = ", ".join((*_COLUMNS, "ingested_at"))
+            conn.register("_staging_transactions", df)
+            conn.execute(
+                f"INSERT INTO transactions ({names}) SELECT {names} FROM _staging_transactions"
+            )
+            conn.unregister("_staging_transactions")
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+    return {"added": len(added), "corrected": len(corrected), "withdrawn": len(withdrawn)}
 
 
 def ingest_season(season: int) -> int:
@@ -175,6 +299,6 @@ def ingest_season(season: int) -> int:
     rows = _normalize_all(raw, season)
     with db.connect() as conn:
         schemas.initialize(conn)
-        upsert(conn, rows)
-    logger.info("ingested season %d → %d transactions", season, len(rows))
+        done = upsert(conn, rows)
+    logger.info("ingested season %d → %d transactions (%s)", season, len(rows), done)
     return len(rows)

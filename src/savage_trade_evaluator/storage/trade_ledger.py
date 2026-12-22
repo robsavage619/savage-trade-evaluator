@@ -849,7 +849,7 @@ def correct_leg(
 
 
 def visible_legs(legs: list[dict[str, Any]], as_of: str) -> list[dict[str, Any]]:
-    """Latest version of each leg whose ``known_date`` is on or before ``as_of``."""
+    """Latest version of each leg known by ``as_of``, less any the feed had withdrawn by then."""
     best: dict[str, dict[str, Any]] = {}
     for lg in legs:
         if lg["known_date"] > as_of:
@@ -857,7 +857,46 @@ def visible_legs(legs: list[dict[str, Any]], as_of: str) -> list[dict[str, Any]]
         cur = best.get(lg["leg_id"])
         if cur is None or lg["version"] > cur["version"]:
             best[lg["leg_id"]] = lg
-    return list(best.values())
+    return [lg for lg in best.values() if not lg.get("withdrawn")]
+
+
+def revise_event(
+    legs: list[dict[str, Any]], rebuilt: list[dict[str, Any]], known_date: str
+) -> None:
+    """Append versions to one event's ``legs`` so that from ``known_date`` it reads as ``rebuilt``.
+
+    Args:
+        legs: Every version so far of one event's legs. Existing versions are untouched.
+        rebuilt: The same event built from the feed's later wording.
+        known_date: The day that wording was first seen.
+    """
+
+    def said(lg: dict[str, Any], *ignore: str) -> dict[str, Any]:
+        skip = {"version", "first_ingested_at", "snapshot_id", "correction_reason", *ignore}
+        kept = {k: v for k, v in lg.items() if k not in skip and not k.startswith("_")}
+        return {**kept, "quality_flags": sorted({*lg["quality_flags"]} - {"corrected"})}
+
+    now: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for lg in rebuilt:
+        now[lg["leg_id"]].append(lg)
+    current = {lg["leg_id"]: lg for lg in sorted(legs, key=lambda lg: lg["version"])}
+    for leg_id in sorted(current.keys() | now.keys()):
+        last = current.get(leg_id)
+        version = last["version"] if last else 0
+        if leg_id not in now:
+            if last and not last.get("withdrawn"):
+                gone = {"version": version + 1, "known_date": known_date, "withdrawn": True}
+                legs.append({**last, **gone, "correction_reason": "feed withdrew the row"})
+            continue
+        steps = sorted(now[leg_id], key=lambda lg: lg["version"])
+        if last and said(last, "known_date") == said(steps[-1], "known_date"):
+            continue
+        for lg in steps:
+            version += 1
+            new = {**lg, "version": version, "known_date": max(known_date, lg["known_date"])}
+            if last and said(last, "known_date", "raw_text") != said(lg, "known_date", "raw_text"):
+                new["quality_flags"] = sorted({*lg["quality_flags"], "corrected"})
+            legs.append({**new, "correction_reason": "feed row changed"})
 
 
 def replay_as_of(legs: list[dict[str, Any]], as_of: str) -> list[dict[str, Any]]:
@@ -1044,6 +1083,23 @@ def load_raw(conn: duckdb.DuckDBPyConnection) -> dict[int, list[dict[str, Any]]]
     return grouped
 
 
+def load_history(conn: duckdb.DuckDBPyConnection) -> dict[int, list[dict[str, Any]]]:
+    """Superseded trade rows by ``transaction_id``; empty in a store from before they were kept."""
+    if not conn.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_name = 'transaction_history'"
+    ).fetchone():
+        return {}
+    cols = [*_COLS, "superseded_at"]
+    grouped: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    for tup in conn.execute(
+        f"SELECT {', '.join(cols)} FROM transaction_history WHERE type_code = 'TR' "
+        "ORDER BY transaction_id, superseded_at, leg_index"
+    ).fetchall():
+        row = dict(zip(cols, tup, strict=True))
+        grouped[row["transaction_id"]].append(row)
+    return grouped
+
+
 def snapshot_id_of(path: Path) -> str:
     """First 12 hex chars of the sha256 of the snapshot file."""
     h = hashlib.sha256()
@@ -1054,12 +1110,45 @@ def snapshot_id_of(path: Path) -> str:
 
 
 def build_ledger(
-    raw: dict[int, list[dict[str, Any]]], snapshot_id: str, parent_map: ParentMap | None = None
+    raw: dict[int, list[dict[str, Any]]],
+    snapshot_id: str,
+    parent_map: ParentMap | None = None,
+    history: dict[int, list[dict[str, Any]]] | None = None,
 ) -> list[dict[str, Any]]:
-    """All version-1 legs for every raw transaction id."""
+    """Every version of every leg.
+
+    The feed's first wording gives version 1, dated by the feed. Each later wording adds versions
+    known from the day this store first read it, so an earlier replay does not move.
+
+    Args:
+        raw: Current rows by transaction id, from :func:`load_raw`.
+        snapshot_id: Id of the snapshot the rows came from.
+        parent_map: Affiliate to parent club, or None.
+        history: Superseded rows by transaction id, from :func:`load_history`.
+    """
+    past = history or {}
     legs: list[dict[str, Any]] = []
-    for rows in raw.values():
-        legs.extend(build_event_legs(rows, snapshot_id, parent_map))
+    for eid in [*raw, *(e for e in past if e not in raw)]:
+        rows = [*past.get(eid, ()), *raw.get(eid, ())]
+        times = {r["ingested_at"] for r in rows} | {r["superseded_at"] for r in past.get(eid, ())}
+        # Knowledge is dated by day, so a load that took several seconds is one wording.
+        days = {at.date(): at for at in sorted(times)} if len(times) > 1 else {}
+        if len(days) < 2 and eid not in past:
+            legs.extend(build_event_legs(rows, snapshot_id, parent_map))
+            continue
+        event: list[dict[str, Any]] = []
+        for day, at in days.items():
+            live = [
+                r
+                for r in rows
+                if r["ingested_at"] <= at and (r.get("superseded_at") or datetime.max) > at
+            ]
+            built = build_event_legs(live, snapshot_id, parent_map) if live else []
+            if event:
+                revise_event(event, built, day.isoformat())
+            else:
+                event = built
+        legs.extend(event)
     return legs
 
 
@@ -1087,10 +1176,11 @@ def run(snapshot: Path, out_dir: Path, use_parent_map: bool = False) -> dict[str
     conn = duckdb.connect(str(snapshot), read_only=True)
     try:
         raw = load_raw(conn)
+        history = load_history(conn)
         pmap = learn_parent_map(conn) if use_parent_map else None
     finally:
         conn.close()
-    legs = build_ledger(raw, sid, pmap)
+    legs = build_ledger(raw, sid, pmap, history)
     events = assemble(visible_legs(legs, "9999-12-31"))
     raw_rows = {eid: len(rows) for eid, rows in raw.items()}
     table = reconcile_by_year(events, raw_rows)

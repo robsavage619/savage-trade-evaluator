@@ -57,6 +57,30 @@ DDL_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (transaction_id, leg_index)
     )
     """,
+    # A feed row's earlier wordings, written when a full season reload changes or drops it.
+    # Additive, so SCHEMA_VERSION stays: a bump would throw away every cached model fit.
+    """
+    CREATE TABLE IF NOT EXISTS transaction_history (
+        transaction_id BIGINT NOT NULL,
+        leg_index INTEGER NOT NULL,
+        date DATE NOT NULL,
+        effective_date DATE,
+        resolution_date DATE,
+        type_code VARCHAR NOT NULL,
+        type_desc VARCHAR,
+        description VARCHAR,
+        from_team_id INTEGER,
+        from_team_name VARCHAR,
+        to_team_id INTEGER,
+        to_team_name VARCHAR,
+        player_id INTEGER,
+        player_name VARCHAR,
+        season INTEGER NOT NULL,
+        source VARCHAR NOT NULL,
+        ingested_at TIMESTAMP,
+        superseded_at TIMESTAMP NOT NULL
+    )
+    """,
     """
     CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(date)
     """,
