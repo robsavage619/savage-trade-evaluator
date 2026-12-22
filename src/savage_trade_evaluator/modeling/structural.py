@@ -29,7 +29,12 @@ import pandas as pd
 from sklearn.linear_model import LogisticRegressionCV, RidgeCV
 from sklearn.preprocessing import StandardScaler
 
-from savage_trade_evaluator.modeling.v2.outcomes import build_captured_war
+from savage_trade_evaluator.modeling.v2.outcomes import (
+    LAST_OPEN_SEASON,
+    build_captured_war,
+    refuse_sealed,
+)
+from savage_trade_evaluator.rules import control_evidence, trade_validity
 from savage_trade_evaluator.storage import db
 
 if TYPE_CHECKING:
@@ -41,20 +46,26 @@ logger = logging.getLogger(__name__)
 
 TARGET = "captured_war"
 KEYS = ["trade_event_id", "receiver_bref"]
+LEG_KEYS = ["trade_event_id", "leg_index"]
 FEATURES: tuple[str, ...] = ("held_ctrl_war", "held_post_war", "n_legs", "n_no_mlb")
+# For value that stops with control. A count of players adds the same WAR to a man held two months
+# and one held six years, so everything here is multiplied by the seasons held.
+CONTROL_FEATURES: tuple[str, ...] = ("held_ctrl_war", "held_seasons", "no_mlb_seasons")
 
 # Production fit trains on trades whose T+5 season is complete in bWAR.
 TRAIN_START_SEASON = 2010
 TRAIN_END_SEASON = 2020
+TRAIN_SEASONS = TRAIN_END_SEASON - TRAIN_START_SEASON + 1  # a dated fit uses as many
 WINDOW_SEASONS = 5  # full seasons after the trade season in the target window
 RATE_SEASONS = 3  # completed seasons behind the 3-2-1 rate
-MIN_SEASON_SHARE = 0.75  # a season under this share of the median player count is not loaded whole
+MIN_SEASON_SHARE = 0.75  # a season under this share of its neighbors' player count is not whole
+SEASON_CLOSED_MONTH = 11  # a season's WAR is complete from November 1
 SEASON_DAYS = 183.0
 FULL_SEASON_GAMES = 162
 
 _PLAYER_SQL = """
 WITH sw AS (
-    SELECT mlb_id, year_id, SUM(war) AS war
+    SELECT mlb_id, year_id, ROUND(SUM(war), 6) AS war  -- a sum's last bits follow row order
     FROM bwar_player_seasons WHERE mlb_id IS NOT NULL GROUP BY 1, 2
 )
 SELECT l.*,
@@ -69,6 +80,24 @@ SELECT l.*,
     (SELECT COUNT(*) FROM sw WHERE mlb_id = l.mlb_player_id
      AND year_id < l.first_season) AS n_prior_seasons
 FROM structural_legs_in l
+"""
+
+
+# Before 2009 the trades come from Retrosheet, which has an id only for men who reached MLB. The
+# views drop the rest, about half of those traded with no MLB time, so who is listed depends on
+# what happened later. They are named in the feed: they come back here with a negative id, which
+# matches no season, so they have no history and 0 WAR.
+_LEGS_SQL = """
+SELECT trade_event_id, leg_index, to_team_bref AS receiver_bref, trade_season, mlb_player_id, date
+FROM trade_player_unified WHERE to_team_bref IS NOT NULL
+UNION ALL
+SELECT t.transaction_id, t.leg_index, r.bref_code, t.season,
+       -(t.transaction_id * 100 + t.leg_index), t.date
+FROM transactions t
+JOIN teams f ON f.mlb_team_id = t.from_team_id
+JOIN teams r ON r.mlb_team_id = t.to_team_id
+WHERE t.type_code = 'TR' AND t.source = 'retrosheet' AND t.player_id IS NULL
+  AND t.player_name IS NOT NULL
 """
 
 
@@ -117,9 +146,11 @@ def player_features(legs: pd.DataFrame, conn: duckdb.DuckDBPyConnection) -> pd.D
     # A November or December deal belongs to the season that just ended;
     # first_season is the first season the player can appear for the new club.
     legs["first_season"] = legs["trade_year"] + (month >= 11).astype(int)
+    legs["row"] = np.arange(len(legs))
     conn.register("structural_legs_in", legs)
     try:
-        out = conn.execute(_PLAYER_SQL).df()
+        # In the order given: DuckDB's own order varies, and with it the last bits of a sum.
+        out = conn.execute(f"{_PLAYER_SQL} ORDER BY l.row").df().drop(columns="row")
     finally:
         conn.unregister("structural_legs_in")
 
@@ -143,26 +174,97 @@ def player_features(legs: pd.DataFrame, conn: duckdb.DuckDBPyConnection) -> pd.D
     out["n_no_mlb"] = (out["n_prior_seasons"] == 0).astype(int)
     out["n_legs"] = 1
     out["rate"] = rate
+    out["held_seasons"] = held_ctrl + held_post
+    out["no_mlb_seasons"] = out["n_no_mlb"] * out["held_seasons"]
     return out
 
 
-_SIDE_COLS = ["held_ctrl_war", "held_post_war", "prior_cal_war", "n_legs", "n_no_mlb"]
+_SIDE_COLS = [
+    "held_ctrl_war", "held_post_war", "prior_cal_war", "n_legs", "n_no_mlb",
+    "held_seasons", "no_mlb_seasons",
+]  # fmt: skip
 
 
 def side_features(start_season: int = TRAIN_START_SEASON, end_season: int = 2024) -> pd.DataFrame:
     """Structural features per historical trade side, keyed on ``KEYS``."""
     with db.connect(read_only=True) as conn:
         legs = conn.execute(
-            """
-            SELECT trade_event_id, leg_index, to_team_bref AS receiver_bref, trade_season,
-                   mlb_player_id, date
-            FROM trade_player_unified
-            WHERE to_team_bref IS NOT NULL AND trade_season BETWEEN ? AND ?
-            """,
+            f"SELECT * FROM ({_LEGS_SQL}) WHERE trade_season BETWEEN ? AND ? "
+            "ORDER BY trade_event_id, leg_index",
             [start_season, end_season],
         ).df()
         feats = player_features(legs, conn)
     return feats.groupby(KEYS, as_index=False)[_SIDE_COLS].sum()
+
+
+def label_season(cutoff: date) -> int:
+    """Last season whose results are complete on ``cutoff``."""
+    return cutoff.year - (cutoff.month < SEASON_CLOSED_MONTH)
+
+
+def sure_control_ends(legs: pd.DataFrame, conn: duckdb.DuckDBPyConnection) -> np.ndarray:
+    """Shortest last season of control the record on each trade date allows.
+
+    Control lasts at least this long, so WAR up to here was earned under it whatever the true end.
+    """
+    when = pd.to_datetime(legs["date"])
+    asked = pd.DataFrame(
+        {"pid": legs["mlb_player_id"], "first": when.dt.year + (when.dt.month >= 11)}
+    ).reset_index(drop=True)
+    conn.register("control_asked", asked.drop_duplicates())
+    try:
+        facts = conn.execute(
+            """SELECT a.pid, a.first,
+                 (SELECT MAX(service_time) FROM spotrac_player_contracts
+                  WHERE mlb_player_id = a.pid AND season = a.first AND service_time > 0),
+                 (SELECT COUNT(DISTINCT year_id) FROM bwar_player_seasons
+                  WHERE mlb_id = a.pid AND year_id < a.first)
+               FROM control_asked a"""
+        ).fetchall()
+    finally:
+        conn.unregister("control_asked")
+    known = {(pid, first): (service, prior) for pid, first, service, prior in facts}
+    signings = control_evidence.load_signings(conn)
+    ends = [
+        trade_validity.end_on_record(day.date(), *known[(pid, first)], signings.get(pid, ())).ends
+        for day, pid, first in zip(when, asked["pid"], asked["first"], strict=True)
+    ]
+    return np.array([min(e) for e in ends], dtype=float)
+
+
+def control_legs(
+    conn: duckdb.DuckDBPyConnection, first_trades: int, last_trades: int
+) -> pd.DataFrame:
+    """Traded players; ``sure`` is how many seasons after the trade year control surely lasts."""
+    refuse_sealed(last_trades)
+    legs = conn.execute(
+        f"SELECT * FROM ({_LEGS_SQL}) WHERE trade_season BETWEEN ? AND ? "
+        "ORDER BY trade_event_id, leg_index",
+        [first_trades, last_trades],
+    ).df()
+    year = pd.to_datetime(legs["date"]).dt.year
+    legs["sure"] = np.minimum(sure_control_ends(legs, conn) - year, WINDOW_SEASONS).astype(int)
+    return legs
+
+
+def held_war(conn: duckdb.DuckDBPyConnection, legs: pd.DataFrame, after: int) -> pd.DataFrame:
+    """Features and WAR for the receiver through ``after`` seasons past each leg's trade year."""
+    year = pd.to_datetime(legs["date"]).dt.year
+    legs = player_features(legs.assign(control_through=year + after), conn)
+    conn.register("held_legs", legs)
+    try:
+        war = conn.execute(
+            """SELECT l.trade_event_id, l.leg_index,
+                      ROUND(COALESCE(SUM(b.war), 0), 6)::DOUBLE AS held_war
+               FROM held_legs l LEFT JOIN bwar_player_seasons b
+                 ON b.mlb_id = l.mlb_player_id AND b.team_id = l.receiver_bref
+                 AND b.year_id BETWEEN l.first_season AND l.control_through
+               GROUP BY 1, 2"""
+        ).df()
+    finally:
+        conn.unregister("held_legs")
+    # DuckDB row order is not stable; the inner CV splits depend on it.
+    return legs.merge(war, on=LEG_KEYS).sort_values(LEG_KEYS).reset_index(drop=True)
 
 
 def require_history(conn: duckdb.DuckDBPyConnection, player_mlb_ids: list[int]) -> None:
@@ -189,7 +291,11 @@ def require_history(conn: duckdb.DuckDBPyConnection, player_mlb_ids: list[int]) 
 
 
 def require_whole_seasons(conn: duckdb.DuckDBPyConnection, first: int, last: int) -> None:
-    """Refuse to fit when a bWAR season in ``first``..``last`` is missing or partly loaded."""
+    """Refuse to fit when a bWAR season in ``first``..``last`` is missing or partly loaded.
+
+    Each season is judged against the three on either side: the league used 441 pitchers in 1992
+    and 664 in 2009, so one floor for a long window refuses whole early seasons.
+    """
     for table in ("bwar_batting", "bwar_pitching"):
         n = dict(
             conn.execute(
@@ -199,8 +305,11 @@ def require_whole_seasons(conn: duckdb.DuckDBPyConnection, first: int, last: int
             ).fetchall()
         )
         counts = [n.get(y, 0) for y in range(first, last + 1)]
-        floor = MIN_SEASON_SHARE * float(np.median(counts))
-        short = [y for y, c in zip(range(first, last + 1), counts, strict=True) if c <= floor]
+        short = [
+            first + i
+            for i, c in enumerate(counts)
+            if c <= MIN_SEASON_SHARE * float(np.median(counts[max(0, i - 3) : i + 4]))
+        ]
         if short:
             raise ValueError(f"{table} is not loaded whole for {short}: {n}")
 
@@ -246,25 +355,6 @@ def hypothetical_legs(
             legs["control_through"] = [control_through.get(p, np.nan) for p in player_mlb_ids]
         feats = player_features(legs, conn)
     return feats, note, trade_date
-
-
-def hypothetical_features(
-    player_mlb_ids: list[int],
-    trade_date: date,
-    control_through: Mapping[int, int] | None = None,
-) -> tuple[pd.DataFrame, str]:
-    """One-row structural features for a package of players traded on a date.
-
-    Args:
-        player_mlb_ids: MLBAM ids of the players being acquired.
-        trade_date: Date of the hypothetical trade.
-        control_through: Last season of control per player, where known.
-
-    Returns:
-        (one-row DataFrame with ``FEATURES``, note describing any date adjustment).
-    """
-    feats, note, _ = hypothetical_legs(player_mlb_ids, trade_date, control_through)
-    return feats[_SIDE_COLS].sum().to_frame().T, note
 
 
 @dataclass(frozen=True)
@@ -362,20 +452,77 @@ def predict(
     return np.where(keep, draws, 0.0), expected
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=32)
+def window_fit(through: int) -> StructuralFit:
+    """Fit of T..T+5 captured WAR using only results through season ``through``."""
+    last = through - WINDOW_SEASONS
+    first = last - TRAIN_SEASONS + 1
+    with db.connect(read_only=True) as conn:
+        require_whole_seasons(conn, first - RATE_SEASONS, through)
+    # One row per side: a few old deals have legs filed in two seasons.
+    captured = build_captured_war(first, last).groupby(KEYS, as_index=False)[TARGET].sum()
+    sides = side_features(first, last).merge(captured, on=KEYS, how="left")
+    sides[TARGET] = sides[TARGET].fillna(0.0)  # a side of players who never reached MLB
+    # DuckDB row order is not stable; the inner CV splits and the last bits of a sum depend on it.
+    sides[TARGET] = sides[TARGET].round(6)
+    sides = sides.sort_values(KEYS).reset_index(drop=True)
+    logger.info("structural fit through %d: n=%d sides", through, len(sides))
+    return fit(sides[list(FEATURES)], sides[TARGET].to_numpy(dtype="float64"))
+
+
 def production_fit() -> StructuralFit:
     """Production fit on every trade side with a fully realized T..T+5 window."""
+    return window_fit(TRAIN_END_SEASON + WINDOW_SEASONS)
+
+
+@lru_cache(maxsize=64)
+def control_fit(through: int, after: int) -> StructuralFit:
+    """Fit of one player's WAR for his new club through ``after`` seasons past the trade year.
+
+    It learns only from players whose control surely lasted that long, so each length of control
+    has its own fit and none is asked about a length it never saw.
+
+    Args:
+        through: Last complete season; nothing later is read.
+        after: Seasons of control after the trade year, 0 to ``WINDOW_SEASONS``.
+    """
+    last = min(through - after, LAST_OPEN_SEASON)
+    first = min(through, LAST_OPEN_SEASON) - TRAIN_SEASONS + 1
     with db.connect(read_only=True) as conn:
-        require_whole_seasons(
-            conn, TRAIN_START_SEASON - RATE_SEASONS, TRAIN_END_SEASON + WINDOW_SEASONS
-        )
-    sides = build_captured_war(TRAIN_START_SEASON, TRAIN_END_SEASON).merge(
-        side_features(TRAIN_START_SEASON, TRAIN_END_SEASON), on=KEYS, how="inner"
-    )
-    # DuckDB row order is not stable; the inner CV splits depend on it.
-    sides = sides.sort_values(KEYS).reset_index(drop=True)
-    logger.info("structural production fit: n=%d sides", len(sides))
-    return fit(sides[list(FEATURES)], sides[TARGET].to_numpy(dtype="float64"))
+        require_whole_seasons(conn, first - RATE_SEASONS, through)
+        legs = control_legs(conn, first, last)
+        # A November or December deal has no season left in its own year.
+        plays = pd.to_datetime(legs["date"]).dt.month.lt(SEASON_CLOSED_MONTH) | (after > 0)
+        legs = held_war(conn, legs[(legs["sure"] >= after) & plays].reset_index(drop=True), after)
+    logger.info("control fit through %d, %d seasons after: n=%d", through, after, len(legs))
+    return fit(legs[list(CONTROL_FEATURES)], legs["held_war"].to_numpy(dtype="float64"))
+
+
+def control_atoms(legs: pd.DataFrame, through: int) -> tuple[np.ndarray, np.ndarray]:
+    """Predictive distribution of a package's WAR under control, players taken as independent.
+
+    Args:
+        legs: ``hypothetical_legs`` output made with every player's ``control_through``.
+        through: Last complete season the fits may use.
+    """
+    total = (np.zeros(1), np.ones(1))
+    year = pd.to_datetime(legs["date"]).dt.year
+    after = np.clip(legs["control_through"] - year, 0, WINDOW_SEASONS).astype(int)
+    for row, seasons in zip(legs.to_dict("records"), after, strict=True):
+        values, weights = side_atoms(export_params(control_fit(through, int(seasons))), row)
+        total = _fewer_atoms(*difference_atoms(total, (-values, weights)))
+    return total
+
+
+def _fewer_atoms(
+    values: np.ndarray, weights: np.ndarray, n: int = 400
+) -> tuple[np.ndarray, np.ndarray]:
+    """At most ``n`` equally likely atoms with the same quantiles, to keep a long sum small."""
+    if len(values) <= n:
+        return values, weights
+    order = np.argsort(values, kind="stable")
+    at = np.searchsorted(np.cumsum(weights[order]), (np.arange(n) + 0.5) / n - 1e-12)
+    return values[order][np.minimum(at, len(values) - 1)], np.full(n, 1.0 / n)
 
 
 def export_params(model: StructuralFit, n_quantiles: int = 200) -> dict[str, Any]:
@@ -462,11 +609,16 @@ def difference_atoms(
     return values, weights
 
 
-# Checked on the 33 deadline rentals of 2010-13 whose contract end is on record: mean forecast
-# 0.48 against 0.10 WAR earned before control ended. The training target counts re-signed seasons.
+# 2,469 July and August trades of 1985-2013, valued as if control ended that season with fits that
+# saw nothing later: mean forecast 0.47 against 0.16 WAR earned that season.
 RENTAL_READS_HIGH = (
-    "reads high for a player in his last season of control: on 33 deadline rentals (2010-13) it "
-    "forecast 0.48 WAR on average and they earned 0.10 before control ended"
+    "reads about 0.3 WAR high for a player in his last season of control: it adds the same WAR "
+    "for a player held two months and one held six years"
+)
+CONTROL_STATUS = (
+    "candidate, not adopted: on 2,469 July and August trades of 1985-2013 it was off by 0.01 to "
+    "0.03 WAR, but on its one untouched test (123 trades, 1977-84) it read 0.11 low and the limit "
+    "was 0.10, so it failed"
 )
 
 
@@ -484,27 +636,25 @@ def score_players(
             stay through the window at the rate the training sides did.
 
     Returns:
-        Dict with mean, median, p5, p95, p_positive (all from the analytic atom
-        summary the browser also uses), the structural ``features`` used, a ``note`` if the
-        date was adjusted, and ``known_bias`` when a player's control ends that season.
+        Dict with mean, median, p5, p95, p_positive (all from the analytic atom summary the
+        browser also uses), the structural ``features`` used, and a ``note`` naming the seasons
+        the fit learned from, which all ended before the trade. ``known_bias`` is set when a
+        player's control ends that season. ``under_control`` is a candidate forecast of WAR
+        earned under control, given when every player's last season is.
     """
-    feats, note = hypothetical_features(player_mlb_ids, trade_date, control_through)
-    features = {c: float(feats[c].iloc[0]) for c in FEATURES}
-    atoms = side_atoms(export_params(production_fit()), features)
-    last_label = TRAIN_END_SEASON + WINDOW_SEASONS
-    if trade_date <= date(last_label, 10, 1):
-        kind = "in-sample" if trade_date.year <= TRAIN_END_SEASON else "not a dated forecast"
-        seen = (
-            f"{kind}: the fit learned from {TRAIN_START_SEASON} to {TRAIN_END_SEASON} trades and "
-            f"their results through {last_label}, after this trade date"
-        )
-        note = f"{note}; {seen}" if note else seen
+    legs, note, when = hypothetical_legs(player_mlb_ids, trade_date, control_through)
+    features = {c: float(legs[c].sum()) for c in FEATURES}
+    through = min(label_season(when), TRAIN_END_SEASON + WINDOW_SEASONS)
+    atoms = side_atoms(export_params(window_fit(through)), features)
+    used = f"fitted on trades through {through - WINDOW_SEASONS} and results through {through}"
+    ends = control_through or {}
     return {
         **summarize_atoms(*atoms),
         "features": features,
-        "train_end_season": TRAIN_END_SEASON,
-        "note": note,
-        "known_bias": RENTAL_READS_HIGH
-        if control_through and min(control_through.values()) <= trade_date.year
+        "train_end_season": through - WINDOW_SEASONS,
+        "note": f"{note}; {used}" if note else used,
+        "known_bias": RENTAL_READS_HIGH if ends and min(ends.values()) <= trade_date.year else None,
+        "under_control": {**summarize_atoms(*control_atoms(legs, through)), "note": CONTROL_STATUS}
+        if all(p in ends for p in player_mlb_ids)
         else None,
     }

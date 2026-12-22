@@ -108,14 +108,14 @@ EXPECTATIONS: list[Expectation] = [
         metric_label="chadwick_register rows",
     ),
     # --- Null-rate guards on join keys ---
-    # mlb_player_id coverage in trade_player_unified (critical for war-window join)
+    # Read from transactions: the trade views have already dropped every leg without an id
     Expectation(
         name="trade_player_mlb_id_coverage",
         sql="""
-            SELECT (1.0 - COUNT(*) FILTER (WHERE mlb_player_id IS NULL)::DOUBLE / COUNT(*))
-            FROM trade_player_unified
+            SELECT COUNT(player_id)::DOUBLE / COUNT(*) FROM transactions
+            WHERE type_code = 'TR' AND player_name IS NOT NULL
         """,
-        metric_label="trade_player_unified mlb_id coverage",
+        metric_label="traded players with an mlb_id",
         min_ratio=0.98,
     ),
     # bwar join-key coverage: mlb_id not null rate

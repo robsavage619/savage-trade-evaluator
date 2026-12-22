@@ -1412,6 +1412,7 @@ def score_trade(
     typer.echo("")
     by_end = result["captured_war"].get("by_control_end")
 
+    candidate = ""
     header = f"  {'Outcome':<17}  {'Mean':>8}  {'P5':>9}  {'P95':>9}  {'P(+)':>6}"
     typer.echo(header)
     typer.echo("  " + "─" * 58)
@@ -1443,8 +1444,17 @@ def score_trade(
         typer.echo(f"  {label:<17}  {mean_s:>8}  {p5_s:>9}  {p95_s:>9}  {p_pos:>5.0%}")
         if o.get("known_bias"):
             typer.echo(f"    ^ {o['known_bias']}")
+        if c := o.get("under_control"):
+            candidate = c["note"]
+            low, high = c["p5"], c["p95"]
+            typer.echo(
+                f"  {'  candidate *':<17}  {c['mean']:>+8.2f}  {low:>+9.2f}  {high:>+9.2f}  "
+                f"{c['p_positive']:>5.0%}"
+            )
 
     typer.echo("")
+    if candidate:
+        typer.echo(f"  * WAR under control, one fit per length of control. {candidate}.")
     typer.echo(
         f"  Captured WAR = WAR for {receiver} until control ends, at most through T+5 "
         "(structural model)."
