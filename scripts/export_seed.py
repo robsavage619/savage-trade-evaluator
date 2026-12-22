@@ -264,13 +264,16 @@ def export_kpct_finding(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]
 
 
 def export_trade_index(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
-    """Searchable index of notable trades for the trade explorer."""
+    """Searchable index of notable trades for the trade explorer.
+
+    Ranked by what followed, so it stops at the last season that is not sealed.
+    """
     return _rows(
         conn,
         """
         WITH player_war AS (
             SELECT trade_event_id, SUM(ABS(COALESCE(war_t_plus_1, 0))) AS total_war_flow
-            FROM trade_player_war_record
+            FROM trade_player_war_window
             GROUP BY trade_event_id
         )
         SELECT e.trade_event_id,
@@ -280,8 +283,8 @@ def export_trade_index(conn: duckdb.DuckDBPyConnection) -> list[dict[str, Any]]:
                e.description,
                COALESCE(pw.total_war_flow, 0) AS total_war_flow
         FROM trade_events e
-        LEFT JOIN player_war pw ON pw.trade_event_id = e.trade_event_id
-        WHERE e.season BETWEEN 2010 AND 2024
+        JOIN player_war pw ON pw.trade_event_id = e.trade_event_id
+        WHERE e.season >= 2010
         ORDER BY total_war_flow DESC NULLS LAST
         LIMIT 100
         """,

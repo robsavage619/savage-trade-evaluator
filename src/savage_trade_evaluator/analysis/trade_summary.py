@@ -1,8 +1,7 @@
 """Trade-data summary statistics — answers Q-01/Q-02 empirically from V1 data.
 
-:func:`war_outcome_window_summary` informs a modeling choice, so it stops at the last season whose
-outcomes are not sealed. The rest are plain look-ups of what is on record, with no forecast beside
-them, and cover every season.
+Counts of trades cover every season. Anything that shows, ranks or sums what followed a trade stops
+at the last season that is not sealed.
 """
 
 from __future__ import annotations
@@ -10,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from savage_trade_evaluator.modeling.v2.outcomes import refuse_sealed
 from savage_trade_evaluator.storage import db
 
 if TYPE_CHECKING:
@@ -80,7 +80,12 @@ def war_outcome_window_summary(window_years: int = 3) -> pd.DataFrame:
 
 
 def biggest_dev_fit_jumps(season: int, top_n: int = 10) -> pd.DataFrame:
-    """Pitchers traded in `season` who saw the biggest K-percentile-rank jump after it."""
+    """Pitchers traded in `season` who saw the biggest K-percentile-rank jump after it.
+
+    Raises:
+        ValueError: If ``season`` is sealed.
+    """
+    refuse_sealed(season)
     with db.connect(read_only=True) as conn:
         df = conn.execute(
             """
@@ -94,7 +99,7 @@ def biggest_dev_fit_jumps(season: int, top_n: int = 10) -> pd.DataFrame:
                    whiff_percent_t_plus_1,
                    fb_spin_t_minus_1, fb_spin_t_plus_1,
                    curve_spin_t_minus_1, curve_spin_t_plus_1
-            FROM trade_player_arsenal_record
+            FROM trade_player_arsenal_window
             WHERE trade_season = ?
               AND k_percent_t_minus_1 IS NOT NULL
               AND k_percent_t_plus_1 IS NOT NULL

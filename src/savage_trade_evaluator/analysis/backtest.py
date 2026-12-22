@@ -9,6 +9,7 @@ import logging
 from typing import TYPE_CHECKING
 
 from savage_trade_evaluator.modeling import naive_baseline
+from savage_trade_evaluator.modeling.v2.outcomes import refuse_sealed
 from savage_trade_evaluator.storage import db, schemas
 
 if TYPE_CHECKING:
@@ -106,7 +107,11 @@ def top_surpluses(season: int | None = None, top_n: int = 15) -> pd.DataFrame:
     Args:
         season: Optional season filter.
         top_n: Row cap.
+
+    Raises:
+        ValueError: If ``season`` is sealed. Without a season, the list stops at the seal.
     """
+    refuse_sealed(season or 0)
     where = "WHERE trade_season = ?" if season is not None else ""
     params: list[object] = [season] if season is not None else []
     params.append(top_n)
@@ -116,7 +121,7 @@ def top_surpluses(season: int | None = None, top_n: int = 15) -> pd.DataFrame:
             SELECT trade_event_id, trade_season, team_bref,
                    war_received, war_given_up, surplus,
                    players_received, players_given_up
-            FROM naive_baseline_results
+            FROM naive_baseline_open
             {where}
             ORDER BY surplus DESC
             LIMIT ?
@@ -127,7 +132,12 @@ def top_surpluses(season: int | None = None, top_n: int = 15) -> pd.DataFrame:
 
 
 def bottom_surpluses(season: int | None = None, top_n: int = 15) -> pd.DataFrame:
-    """Biggest WAR-deficit rows (the trades that look worst by naïve baseline)."""
+    """Biggest WAR-deficit rows (the trades that look worst by naïve baseline).
+
+    Raises:
+        ValueError: If ``season`` is sealed. Without a season, the list stops at the seal.
+    """
+    refuse_sealed(season or 0)
     where = "WHERE trade_season = ?" if season is not None else ""
     params: list[object] = [season] if season is not None else []
     params.append(top_n)
@@ -137,7 +147,7 @@ def bottom_surpluses(season: int | None = None, top_n: int = 15) -> pd.DataFrame
             SELECT trade_event_id, trade_season, team_bref,
                    war_received, war_given_up, surplus,
                    players_received, players_given_up
-            FROM naive_baseline_results
+            FROM naive_baseline_open
             {where}
             ORDER BY surplus ASC
             LIMIT ?

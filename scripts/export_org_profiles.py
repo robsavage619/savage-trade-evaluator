@@ -119,14 +119,14 @@ def export_for_team(conn: duckdb.DuckDBPyConnection, bref: str) -> dict[str, Any
         else None
     )
 
-    # 3) Trade DNA — last 10 trades from naive_baseline_results
+    # 3) Trade DNA — last 12 trades that are not sealed
     trade_dna = _rows(
         conn,
         """
         SELECT n.trade_event_id, n.trade_season, n.players_received, n.players_given_up,
                n.war_received, n.war_given_up, n.surplus,
                e.description
-        FROM naive_baseline_results n
+        FROM naive_baseline_open n
         JOIN trade_events e ON e.trade_event_id = n.trade_event_id
         WHERE n.team_bref = ? AND n.outcome_window_years = 3
         ORDER BY n.trade_season DESC, ABS(n.surplus) DESC

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import runpy
 from pathlib import Path
 
 import duckdb
@@ -119,3 +120,26 @@ def test_one_sealed_trade_can_still_be_looked_up(store: duckdb.DuckDBPyConnectio
     got = naive_baseline.evaluate(2023, 1, conn=store)
     assert got is not None and got.winning_team == "SDP"
     assert {t.team_bref: t.surplus for t in got.team_ledgers} == {"NYM": -5.0, "SDP": 5.0}
+
+
+def test_a_ranked_list_stops_at_the_seal_and_refuses_a_sealed_season(
+    store: duckdb.DuckDBPyConnection,
+) -> None:
+    store.close()
+    for ranked in (backtest.top_surpluses, backtest.bottom_surpluses):
+        assert sorted(ranked()["trade_season"]) == [2019, 2020, 2021]
+        assert ranked(season=2021)["surplus"].tolist() == [4.0]
+        with pytest.raises(ValueError, match="2022, 2023 are sealed"):
+            ranked(season=2023)
+    assert trade_summary.biggest_dev_fit_jumps(2021)["k_pct_jump"].tolist() == [3.0]
+    with pytest.raises(ValueError, match="2022 are sealed"):
+        trade_summary.biggest_dev_fit_jumps(2022)
+
+
+def test_the_trade_index_ranks_open_trades_only(store: duckdb.DuckDBPyConnection) -> None:
+    index = runpy.run_path("scripts/export_seed.py")["export_trade_index"](store)
+    assert {r["trade_event_id"]: r["total_war_flow"] for r in index} == {
+        2019: 5.0,
+        2020: 5.0,
+        2021: 5.0,
+    }
