@@ -26,7 +26,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pandas as pd
 
@@ -122,10 +122,12 @@ def build_value_matrix(
             },
             trade_validity.default_date(season),
         )
-    held = candidates_raw["mlb_id"].isin(list(clubs))
+    held = cast("pd.Series", candidates_raw["mlb_id"].isin(list(clubs)))
     if (~held).any():
         logger.info("dropped %d candidates no club holds", int((~held).sum()))
-    candidates_raw = candidates_raw[held].assign(team_id=lambda d: d["mlb_id"].map(clubs))
+    candidates_raw = cast("pd.DataFrame", candidates_raw[held]).assign(
+        team_id=lambda d: d["mlb_id"].map(clubs)
+    )
 
     rows: list[dict[str, Any]] = []
     n_candidates = len(candidates_raw)

@@ -258,7 +258,7 @@ def check_trade(
     clubs = {
         b: int(i) for i, b in conn.execute("SELECT mlb_team_id, bref_code FROM teams").fetchall()
     }
-    codes = {i: b for b, i in clubs.items()}
+    codes: dict[int | None, str] = {i: b for b, i in clubs.items()}
 
     holders = rights_holder.holders(conn, known, when, parent_map=parent_map)
     holders = rights_holder.last_season_club(conn, holders, when)

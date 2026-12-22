@@ -64,7 +64,7 @@ def load_history(conn: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame:
     """Per pitcher-season runs allowed, innings, starts for every season before ``season``."""
     h = conn.execute(_HIST_SQL, [season, season]).df()
     h["ip"] = h["ip_raw"].map(true_ip)
-    return h[h["ip"] > 0].drop(columns="ip_raw")
+    return cast(pd.DataFrame, h[h["ip"] > 0]).drop(columns="ip_raw")
 
 
 def closed_lines(
@@ -97,9 +97,13 @@ def closed_lines(
            WHERE year_id = ? GROUP BY 1 HAVING COUNT(DISTINCT lg_id) = 1""",
         [season - 1],
     ).df()
-    prior = hist[(hist["year_id"] == season - 1) & (hist["gs"] >= MIN_STARTER_GS)]
-    rate = prior.merge(one_league, on="mlb_id").groupby("lg")[["ip", "rep"]].sum()
-    per_win = (rate["ip"] / rate["rep"]).to_dict()
+    prior = cast(
+        pd.DataFrame, hist[(hist["year_id"] == season - 1) & (hist["gs"] >= MIN_STARTER_GS)]
+    )
+    rate = cast(
+        pd.DataFrame, prior.merge(one_league, on="mlb_id").groupby("lg")[["ip", "rep"]].sum()
+    )
+    per_win = cast(pd.Series, rate["ip"] / rate["rep"]).to_dict()
     out: dict[int, tuple[float, float]] = {}
     for i, lg, ra, rep in rows:
         r0, ip0 = out.get(int(i), (0.0, 0.0))
@@ -244,8 +248,8 @@ def starts_log(conn: duckdb.DuckDBPyConnection, first: int, last: int, cutoff: s
 def league_ip_per_batter(hist: pd.DataFrame, starts: pd.DataFrame, year: int) -> float:
     """Innings per batter faced, from pitchers who did nothing but start in ``year``."""
     h = hist[(hist["year_id"] == year) & (hist["gs"] >= MIN_STARTER_GS) & (hist["gs"] == hist["g"])]
-    bf = starts[starts["season"] == year].groupby("mlb_id")["bf"].sum()
-    h = h[h["mlb_id"].isin(bf.index)]
+    bf = cast(pd.Series, starts[starts["season"] == year].groupby("mlb_id")["bf"].sum())
+    h = cast(pd.DataFrame, h[cast(pd.Series, h["mlb_id"]).isin(bf.index)])
     return float(h["ip"].sum() / bf.reindex(h["mlb_id"]).sum())
 
 
@@ -259,9 +263,10 @@ def turns(
     """
     first, last = (pd.Timestamp(d) for d in days)
     per_day = SEASON_GAMES / ((last - first).days + 1) / ROTATION
-    s = starts[(starts["season"] == season) & (starts["day"] < day)]
+    s = cast(pd.DataFrame, starts[(starts["season"] == season) & (starts["day"] < day)])
     g = s.groupby("mlb_id")["day"]
-    recent = s[s["day"] >= day - pd.Timedelta(days=30)].groupby("mlb_id").size()
+    recent = cast(pd.DataFrame, s[s["day"] >= day - pd.Timedelta(days=30)])
+    recent = recent.groupby("mlb_id").size()
     out = pd.DataFrame({"starts": g.size(), "last": g.max()})
     span = max((day - first).days, 1)
     now = recent.reindex(out.index).fillna(0) / (min(span, 30) * per_day)
@@ -281,7 +286,7 @@ def fit_workload(
     seen = []
     for y in sorted(set(starts["season"]) - {season, 2020}):
         days = _season_days(conn, y)
-        cut = pd.Timestamp(f"{y}{cutoff[4:]}")
+        cut = cast(pd.Timestamp, pd.Timestamp(f"{y}{cutoff[4:]}"))
         t = turns(starts, y, cut, days)
         t = t[t["in_rotation"]]
         after = starts[(starts["season"] == y) & (starts["day"] >= cut)].groupby("mlb_id").size()
@@ -290,10 +295,14 @@ def fit_workload(
         made = (after.reindex(t.index).fillna(0) / left).clip(upper=1)
         seen.append(pd.DataFrame({"share": t["share"], "made": made}))
     d = pd.concat(seen)
-    edges = d["share"].quantile([1 / 3, 2 / 3]).tolist()
+    made = cast(pd.Series, d["made"])
+    edges = cast(pd.Series, d["share"].quantile([1 / 3, 2 / 3])).tolist()
     third = np.searchsorted(edges, d["share"])
-    bands = [tuple(d["made"][third == b].quantile([0.2, 0.8]).round(4)) for b in range(3)]
-    return {"edges": edges, "bands": bands, "mean_share": float(d["made"].mean()), "n": len(d)}
+    bands = [
+        tuple(cast(pd.Series, cast(pd.Series, made[third == b]).quantile([0.2, 0.8])).round(4))
+        for b in range(3)
+    ]
+    return {"edges": edges, "bands": bands, "mean_share": float(made.mean()), "n": len(d)}
 
 
 def workload(
@@ -382,7 +391,7 @@ def buyer_starters(
     maybe = [i for i, h in held.items() if h.state == "inferred" and h.team_id == club_id]
     unsure = sorted(out.loc[out["mlb_id"].isin(maybe), "name"])
     mine = [i for i, h in held.items() if h.state == "held" and h.team_id == club_id]
-    out = out[out["mlb_id"].isin(mine)].sort_values(
+    out = cast(pd.DataFrame, out[out["mlb_id"].isin(mine)]).sort_values(
         ["starts", "bf_as_starter", "mlb_id"], ascending=[False, False, True]
     )
     return out.reset_index(drop=True), unsure
@@ -414,7 +423,9 @@ def forecast_quantile(
     """Quantile of regressed RA9 forecasts over the prior season's starters (lower is better)."""
     lg = league_starter_ra9(hist, season - 1)
     ids = hist[(hist["year_id"] == season - 1) & (hist["gs"] >= MIN_STARTER_GS)]["mlb_id"]
-    f = [regressed_ra9(hist, int(i), season, fit, lg, gap).ra9 for i in ids.unique()]
+    f = [
+        regressed_ra9(hist, int(i), season, fit, lg, gap).ra9 for i in cast(pd.Series, ids).unique()
+    ]
     return float(np.quantile(f, q)), len(f)
 
 
@@ -478,7 +489,9 @@ def load_season(conn: duckdb.DuckDBPyConnection, season: int, cutoff: str) -> Se
         fit=fit_shrinkage(hist, season, gap),
         closed=closed_lines(conn, hist, season, cutoff),
         starts=starts,
-        taken=turns(starts, season, pd.Timestamp(cutoff), _season_days(conn, season)),
+        taken=turns(
+            starts, season, cast(pd.Timestamp, pd.Timestamp(cutoff)), _season_days(conn, season)
+        ),
         wl_fit=fit_workload(conn, starts, season, cutoff),
         ip_per_batter=league_ip_per_batter(hist, starts, season - 1),
     )

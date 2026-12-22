@@ -136,7 +136,7 @@ def staff_block(conn: duckdb.DuckDBPyConnection, case: Case, inp: D.Season) -> d
             "roster_state": lists[int(r["mlb_id"])].state,
             "roster_state_since": _j(lists[int(r["mlb_id"])].since),
         }
-        for _, r in held.iterrows()
+        for r in held.to_dict("records")
     ]
     fit_to_pitch = [x for x in rows if x["roster_state"] == "available"]
     ordered = sorted(fit_to_pitch, key=lambda x: not x["in_rotation"])
@@ -169,7 +169,7 @@ def rate_block(inp: D.Season, case: Case) -> dict[str, Any]:
     cheap, n_pool = D.forecast_quantile(inp.hist, inp.season, inp.fit, inp.gap, D.CHEAPER_QUANTILE)
     return {
         **inp.arm(case.player_id, case.player_name),
-        "starts_before_cutoff": int(inp.taken["starts"].get(case.player_id, 0)),
+        "starts_before_cutoff": int(cast(Any, inp.taken["starts"].get(case.player_id, 0))),
         "hypothetical_cheaper_ra9": round(cheap, 4),
         "hypothetical_cheaper_pool_n": n_pool,
         "league_ra9": round(inp.lg_ra9, 4),
@@ -319,7 +319,7 @@ def future_block(
 
 MIN_CLASS_DEALS = 10
 DEADLINE_MONTHS = (7, 8)
-NO_BAND = dict.fromkeys(("p10", "p50", "p90", "p50_low", "p50_high"))
+NO_BAND: dict[str, Any] = dict.fromkeys(("p10", "p50", "p90", "p50_low", "p50_high"))
 
 
 def class_deals(deals: pd.DataFrame, when: pd.Timestamp, *, is_rental: bool) -> pd.DataFrame:
@@ -416,7 +416,7 @@ def price_block(
     ungraded = unresolved & (unp["n_unres_ungraded"] > 0)
     graded = unresolved & (unp["n_unres_ungraded"] == 0) & (unp["n_unres_graded"] > 0)
     names = ctx["desc"]
-    seen = cls[cls["price_war"].notna()].sort_values("date", ascending=False)
+    seen = cast(pd.DataFrame, cls[cls["price_war"].notna()]).sort_values("date", ascending=False)
     kind = ("rental" if rental else "controlled") + " starters traded in July or August"
     priced = band["p50"] is not None
     n, k = band["n"], band["n_priced"]
@@ -449,7 +449,7 @@ def price_block(
                 "description": names.get(int(r["event_id"])),
                 "price_war": round(float(r["price_war"]), 3),
             }
-            for _, r in seen.head(5).iterrows()
+            for r in seen.head(5).to_dict("records")
         ],
         "tier_map_buckets": sorted(tier_map),
         "board_seasons_in_store": boards,
@@ -768,12 +768,15 @@ def retrospective(conn: duckdb.DuckDBPyConnection, case: Case) -> list[dict[str,
     out = []
     df = df.sort_values("g", ascending=False).drop_duplicates(["mlb_id", "year_id", "team_id"])
     df = df.sort_values(["mlb_id", "year_id"])
-    for _, r in df.iterrows():
-        m = pit[
-            (pit["mlb_id"] == r["mlb_id"])
-            & (pit["year_id"] == r["year_id"])
-            & (pit["team_id"] == r["team_id"])
-        ]
+    for r in df.to_dict("records"):
+        m = cast(
+            pd.DataFrame,
+            pit[
+                (pit["mlb_id"] == r["mlb_id"])
+                & (pit["year_id"] == r["year_id"])
+                & (pit["team_id"] == r["team_id"])
+            ],
+        )
         out.append(
             {
                 "player_id": int(r["mlb_id"]),
@@ -782,8 +785,8 @@ def retrospective(conn: duckdb.DuckDBPyConnection, case: Case) -> list[dict[str,
                 "team": r["team_id"],
                 "g": int(r["g"]),
                 "war": None if pd.isna(r["war"]) else round(float(r["war"]), 2),
-                "gs": None if m.empty else int(m["gs"].iloc[0]),
-                "ra": None if m.empty else int(m["ra"].iloc[0]),
+                "gs": None if m.empty else int(cast(pd.Series, m["gs"]).iloc[0]),
+                "ra": None if m.empty else int(cast(pd.Series, m["ra"]).iloc[0]),
             }
         )
     return out

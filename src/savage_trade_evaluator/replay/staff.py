@@ -12,7 +12,8 @@ RUNS_PER_WIN = 10.0  # rule of thumb; an assumption, not fitted
 
 
 def _rotation() -> Any:
-    from padres_analytics.study import rotation
+    # The Padres engine is an optional cross-repo dependency, absent from this environment.
+    from padres_analytics.study import rotation  # pyright: ignore[reportMissingImports]
 
     return rotation
 

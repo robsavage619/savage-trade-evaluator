@@ -1752,7 +1752,7 @@ def suggest_trades(
         )
 
     n_before = len(candidates_raw)
-    candidates = candidates_raw.assign(team_id=candidates_raw["mlb_id"].map(clubs))
+    candidates = candidates_raw.assign(team_id=candidates_raw["mlb_id"].map(lambda p: clubs.get(p)))
     candidates = candidates[candidates["team_id"].notna() & (candidates["team_id"] != receiver)]
     n_excluded = n_before - len(candidates)
     if n_excluded:

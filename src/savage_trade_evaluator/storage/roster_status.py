@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pandas as pd
 
@@ -169,10 +169,12 @@ def roster_status(
         int(r["player_id"]): RosterStatus(
             state=str(r["state"]),
             list_kind=None if pd.isna(r["list_kind"]) else str(r["list_kind"]),
-            since=None if pd.isna(r["since"]) else pd.Timestamp(r["since"]).date(),
+            since=None
+            if pd.isna(r["since"])
+            else cast(pd.Timestamp, pd.Timestamp(r["since"])).date(),
             evidence=None if pd.isna(r["evidence"]) else str(r["evidence"]),
         )
-        for _, r in df.iterrows()
+        for r in df.to_dict("records")
     }
 
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, timedelta
-from typing import Any
+from typing import Any, cast
 
 import duckdb
 import numpy as np
@@ -76,7 +76,7 @@ def _inputs(c: Any) -> tuple[Any, ...]:
     s = D.starts_log(c, 2010, 2024, CUT)
     staff_, unsure = D.buyer_starters(c, s, 135, 2024, CUT)
     days = (date(2024, 3, 28), date(2024, 9, 29))
-    taken = D.turns(s, 2024, pd.Timestamp(CUT), days)
+    taken = D.turns(s, 2024, cast(pd.Timestamp, pd.Timestamp(CUT)), days)
     return staff_.to_dict("records"), unsure, D.closed_lines(c, hist, 2024, CUT), taken.to_dict()
 
 
