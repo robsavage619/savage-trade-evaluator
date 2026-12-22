@@ -26,7 +26,7 @@ MINOR_LEAGUE_TECH_ADOPTION_YEAR: dict[str, int] = {
     "STL": 2014,  # Cardinals analytics build-out
     "CHC": 2014,  # Epstein/Hoyer
     "LAD": 2014,  # Friedman era
-    "TB": 2015,  # Friedman then Silverman
+    "TBR": 2015,  # Friedman then Silverman
     "CLE": 2014,  # Antonetti sabermetric build
     "BOS": 2015,  # Post-Epstein continuation
     "NYY": 2016,  # Cashman analytics investment

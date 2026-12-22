@@ -135,15 +135,11 @@ def _sender_features(
     trade_season: int,
     conn: Any,
 ) -> dict[str, float | None]:
-    """Pull origin-team features (sending org's dev cluster + sunk cost)."""
+    """Pull origin-team features (sunk cost)."""
     row = conn.execute(
         """
         SELECT
-            tsf.origin_sunk_cost_pressure,
-            -- Dev cluster proxy: origin org's dev_fit composite as a signal of
-            -- what kind of pipeline the acquired player emerged from.
-            (tsf.org_dev_fit_pitching + tsf.org_dev_fit_hitting) / 2.0
-                AS receiver_acquired_from_dev_cluster_score
+            tsf.origin_sunk_cost_pressure
         FROM team_season_features tsf
         WHERE tsf.bref_code = ? AND tsf.season = ?
         """,
@@ -155,7 +151,6 @@ def _sender_features(
 
     return {
         "origin_sunk_cost_pressure": float(row[0]) if row[0] is not None else None,
-        "receiver_acquired_from_dev_cluster_score": (float(row[1]) if row[1] is not None else None),
     }
 
 

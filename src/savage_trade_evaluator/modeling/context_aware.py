@@ -34,7 +34,7 @@ import pandas as pd
 from savage_trade_evaluator.storage import db
 
 FEATURE_COLUMNS: tuple[str, ...] = (
-    "receiver_prior_year_war",
+    # receiver_prior_year_war is the sum of these two, so it is left out.
     "receiver_dev_fit_pitching",
     "receiver_dev_fit_hitting",
     "receiver_prior_year_wins",
@@ -43,7 +43,7 @@ FEATURE_COLUMNS: tuple[str, ...] = (
     "receiver_org_hitter_xwoba_jump_3yr",
     "receiver_coach_hitter_xwoba_jump_3yr",
     "receiver_best_draft_pick",
-    "receiver_acquired_from_dev_cluster_score",
+    # receiver_acquired_from_dev_cluster_score: see v2/features.py ORIGIN_FEATURES.
     "receiver_acquired_player_quality",
     "receiver_acquired_player_avg_experience",
     "receiver_acquired_player_avg_war_trajectory",
