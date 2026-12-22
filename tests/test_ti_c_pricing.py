@@ -160,7 +160,7 @@ def test_a_rule_for_rentals_is_told_apart_from_prices_rising_for_everyone() -> N
         target = d.iloc[0].copy()
         target["event_id"], target["season"], target["control_left_max"] = -1, 2024, 0.0
         target["date"] = pd.Timestamp("2024-07-30")
-        out = ti_price.comparable_estimate(target, d, check_agreement=True).agreement
+        out = ti_price.comparable_estimate(target, d).agreement
         assert out is not None
         return out
 

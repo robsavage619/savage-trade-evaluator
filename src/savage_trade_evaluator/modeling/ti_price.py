@@ -201,7 +201,6 @@ def comparable_estimate(
     k: int = 10,
     scale: pd.Series | None = None,
     same_epoch_only: bool = False,
-    check_agreement: bool = False,
 ) -> Estimate:
     """Price quantiles from the ``k`` nearest earlier, fully priced deals.
 
@@ -211,7 +210,6 @@ def comparable_estimate(
         k: Neighbors kept.
         scale: Per-dimension scale; defaults to the pool's inter-quartile range.
         same_epoch_only: Drop deals from other provisional agreement epochs.
-        check_agreement: Also run :func:`agreement_check` on the priced earlier deals.
 
     Returns:
         An :class:`Estimate`. ``p50_without_closest`` and ``closest_effect`` show what
@@ -225,7 +223,7 @@ def comparable_estimate(
     priced = cand["price_war"].notna()
     excl["price_unresolved"] = int((~priced).sum())
     cand = cand[priced]
-    agreement = agreement_check(target, cand) if check_agreement else None
+    agreement = None if same_epoch_only else agreement_check(target, cand)
     if same_epoch_only:
         same = cand["season"].map(epoch_of) == epoch_of(int(target["season"]))
         excl["other_agreement_epoch"] = int((~same).sum())
