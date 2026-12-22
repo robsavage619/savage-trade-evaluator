@@ -24,7 +24,9 @@ never a per-question choice.
 | 2018-2021 holdout | Already used (scored twice). Reported, never confirming. No question may spend it. |
 | Confirmation | Sealed cohorts only: trade sides from 2022 on (first readable after the 2027 season), mover-seasons from 2026 on for the bench. Opened by Rob once a year; one look per question. |
 | Seal scope | The trade seal covers the players, not just the target (Rob, 2026-11-29): any season inside the T..T+5 window of a 2022+ trade side is left out of every bench too (`bench.TRADE_SEAL_FROM`). |
-| Who scores | The registry runner. A number that did not come from a logged run does not count. |
+| Who scores | The registry runner, through `registry.score(conn, question, split, script)`. The script supplies rows and a gain function; the registry computes the gain, its error and the folds, and stores a hash. A bench question files `"instrument": "bench"`, otherwise the trade seasons apply. A number that did not come from a logged run does not count. |
+| Exposure on record | On 2026-12-16, `scripts/ti_c_forecast_eval.py` scored trades first played in 2022 and 2023 at two seasons out, outside the registry. No written approval was found, so whether it was authorized is unresolved. The five-season confirmation for those two classes is no longer fully unseen: only seasons 3 to 5 are. |
+| Never seen by anyone | Trades from the 2026 season on, judged on seasons from 2027: readable after 2028 at two seasons out, after 2031 at five. |
 | Repeats | A spec identical to one already filed is refused. A variant is a new question and spends budget. |
 
 ### Learning from mistakes
