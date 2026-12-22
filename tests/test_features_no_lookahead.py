@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import pytest
 
-from savage_trade_evaluator.modeling import features
-from savage_trade_evaluator.storage import db, schemas
+from savage_trade_evaluator.modeling import context_aware, features, tech_adoption
+from savage_trade_evaluator.modeling.v2.features import ALL_FEATURES
+from savage_trade_evaluator.storage import db, schemas, teams
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -95,3 +96,18 @@ def test_a_season_is_described_only_by_seasons_that_ended_before_it(
     # What had already happened by then still counts.
     before = _build(tmp_path / "c.db", monkeypatch, {TARGET - 1})[column]
     assert before[TARGET] != pytest.approx(plain[TARGET])
+
+
+@pytest.mark.parametrize("model_columns", [ALL_FEATURES, context_aware.FEATURE_COLUMNS])
+def test_models_leave_out_hindsight_and_the_repeated_total(model_columns: tuple[str, ...]) -> None:
+    # Clubs scored after seeing how their trades turned out, 2022 on included.
+    assert "receiver_acquired_from_dev_cluster_score" not in model_columns
+    # Exactly the two dev-fit columns added together, so none of the three could be read.
+    assert "receiver_prior_year_war" not in model_columns
+
+
+def test_every_early_adopter_is_a_club_the_store_knows() -> None:
+    """Tampa Bay was listed as TB; the store says TBR, so its lead was always zero."""
+    known = {bref for _, _, bref, _ in teams.TEAMS}
+    assert set(tech_adoption.MINOR_LEAGUE_TECH_ADOPTION_YEAR) <= known
+    assert tech_adoption.tech_adoption_score("TBR", 2016) == 4.0

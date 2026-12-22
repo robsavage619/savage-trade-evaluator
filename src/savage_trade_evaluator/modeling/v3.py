@@ -150,8 +150,9 @@ def assemble_v3_combined(
 # full model do not transfer to a smaller model without re-validation (D-38).
 #
 # R-57 confirmed features in full-model context (for annotation purposes):
-#   war_delta:     acquired_player_quality (5/5), dev_fit_hitting (5/5),
-#                  avg_age_at_trade (4/5), pct_international_born (4/5)
+#   war_delta:     acquired_player_quality (5/5), avg_age_at_trade (4/5),
+#                  pct_international_born (4/5)
+#   dev_fit_hitting (5/5) is withdrawn: R-57 read it from the season being predicted.
 #   dollar_surplus: acquired_player_quality (5/5), acquired_pct_awarded (4/5),
 #                  pct_international_born (4/5), pct_left_handed_bat (4/5)
 #
@@ -298,11 +299,15 @@ def fit_v3(
 ) -> V3FitResult:
     """Fit V3 (single-level Bayesian regression) on one outcome."""
     means = train[list(feature_cols)].mean()
-    stds = train[list(feature_cols)].std().replace(0, 1.0)
+    spread = train[list(feature_cols)].std()
+    spread = spread.where(spread > 1e-12, 0.0)
+    stds = spread.replace(0, 1.0)
     # Winsorization bounds: clip test features to ±5 SD of training distribution
     # to prevent catastrophic linear extrapolation on out-of-distribution inputs.
-    clip_lo = means - 5.0 * stds
-    clip_hi = means + 5.0 * stds
+    # A column that never varied in training has no learned effect, so its bounds meet at the
+    # mean and it adds nothing to a forecast.
+    clip_lo = means - 5.0 * spread
+    clip_hi = means + 5.0 * spread
     x = (
         (train[list(feature_cols)].clip(lower=clip_lo, upper=clip_hi, axis=1) - means) / stds
     ).to_numpy(dtype=float)
@@ -387,6 +392,7 @@ def predict(
     # Prevents catastrophic linear extrapolation on out-of-distribution inputs.
     df_clipped = df_filled.clip(lower=fit.feature_clip_lo, upper=fit.feature_clip_hi, axis=1)
     x_test = ((df_clipped - fit.feature_means) / fit.feature_stds).to_numpy(dtype=float)
+    trained = (fit.feature_clip_hi > fit.feature_clip_lo).to_numpy()
 
     post = fit.trace.posterior
     n_samples = post["alpha0"].shape[0] * post["alpha0"].shape[1]
@@ -415,6 +421,7 @@ def predict(
             missing_idx = np.where(missing[i])[0]
             n_missing = len(missing_idx)
             z_draws = np.clip(rng.normal(0.0, 1.0, (n_samples, n_missing)), -5.0, 5.0)
+            z_draws *= trained[missing_idx]
             # x_i_matrix: (n_samples, n_features) — observed cols replicated, missing per-sample
             x_i_matrix = np.tile(x_test[i], (n_samples, 1))  # (n_samples, n_features)
             x_i_matrix[:, missing_idx] = z_draws
@@ -586,9 +593,11 @@ def fit_v3_heteroscedastic(
     Allows the model to learn that post-rule-change era has lower residual variance.
     """
     means = train[list(feature_cols)].mean()
-    stds = train[list(feature_cols)].std().replace(0, 1.0)
-    clip_lo = means - 5.0 * stds
-    clip_hi = means + 5.0 * stds
+    spread = train[list(feature_cols)].std()
+    spread = spread.where(spread > 1e-12, 0.0)
+    stds = spread.replace(0, 1.0)
+    clip_lo = means - 5.0 * spread
+    clip_hi = means + 5.0 * spread
     x = (
         (train[list(feature_cols)].clip(lower=clip_lo, upper=clip_hi, axis=1) - means) / stds
     ).to_numpy(dtype=float)

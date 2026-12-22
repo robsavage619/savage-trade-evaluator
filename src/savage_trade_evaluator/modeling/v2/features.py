@@ -69,7 +69,7 @@ ACQUIRED_PLAYER_FEATURES: tuple[str, ...] = (
 )
 
 RECEIVER_TEAM_FEATURES: tuple[str, ...] = (
-    "receiver_prior_year_war",
+    # receiver_prior_year_war is the sum of the next two, so it is left out.
     "receiver_dev_fit_pitching",
     "receiver_dev_fit_hitting",
     "receiver_org_pitcher_k_jump_3yr",
@@ -96,7 +96,8 @@ RECEIVER_TEAM_FEATURES: tuple[str, ...] = (
 )
 
 ORIGIN_FEATURES: tuple[str, ...] = (
-    "receiver_acquired_from_dev_cluster_score",
+    # receiver_acquired_from_dev_cluster_score: its clubs were picked from trade outcomes of
+    # every season (R-12, R-13), so it is not known before a trade. Left out.
     # origin_sunk_cost_pressure: null on all outcomes (R-52/R-53). Column kept in DB.
 )
 
