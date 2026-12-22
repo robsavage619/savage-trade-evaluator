@@ -27,6 +27,7 @@ os.environ.setdefault(
 )
 
 from savage_trade_evaluator.modeling.v2.features import ACQUIRED_PLAYER_FEATURES
+from savage_trade_evaluator.modeling.v2.outcomes import refuse_sealed
 from savage_trade_evaluator.modeling.v3 import assemble_v3_combined
 
 DECAY_FEATURES = (
@@ -161,6 +162,7 @@ def main() -> None:
     args = parser.parse_args()
 
     print("Loading V3 combined feature+outcome matrix …")
+    refuse_sealed(LAST_SEASON)
     df = assemble_v3_combined()
     print(
         f"  Rows loaded: {len(df)}   Seasons: {int(df['trade_season'].min())}–{int(df['trade_season'].max())}"

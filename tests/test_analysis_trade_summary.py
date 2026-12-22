@@ -7,7 +7,11 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from savage_trade_evaluator.analysis.trade_summary import TradeScopeCount, trades_per_season
+from savage_trade_evaluator.analysis.trade_summary import (
+    TradeScopeCount,
+    trades_per_season,
+    war_outcome_window_summary,
+)
 from savage_trade_evaluator.storage import db, trade_views
 from savage_trade_evaluator.storage.schemas import DDL_STATEMENTS
 
@@ -51,3 +55,18 @@ def test_trades_per_season_counts_affiliated_events(
     assert result.label == "affiliated trades"
     assert result.counts_by_season == {2018: 1, 2019: 1}
     assert result.total() == 2
+
+
+def test_the_window_summary_leaves_out_sealed_trades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_file = tmp_path / "trades.db"
+    with duckdb.connect(str(db_file)) as conn:
+        conn.execute(
+            "CREATE TABLE trade_player_war_window AS SELECT s AS trade_event_id, 0 AS leg_index,"
+            " make_date(s, 7, 1) AS date, s AS trade_season, 'P' AS player_name,"
+            " 'AAA' AS from_team_bref, 'BBB' AS to_team_bref, 1.0 AS war_t_minus_1,"
+            " 1.0 AS war_t_with_receiver, 1.0 AS war_t_plus_1 FROM range(2019, 2025) t(s)"
+        )
+    monkeypatch.setattr(db, "DUCKDB_PATH", db_file)
+    assert war_outcome_window_summary(1)["trade_season"].tolist() == [2019, 2020, 2021]

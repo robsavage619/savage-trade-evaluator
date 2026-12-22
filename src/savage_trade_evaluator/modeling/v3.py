@@ -42,10 +42,12 @@ from savage_trade_evaluator.modeling.v2.features import (
     ALL_FEATURES,
 )
 from savage_trade_evaluator.modeling.v2.outcomes import (
+    LAST_OPEN_SEASON,
     build_captured_war,
     build_outcomes,
     build_outcomes_fg,
     build_outcomes_windowed,
+    refuse_sealed,
 )
 
 # Q-07: war_delta skips the transition year (T+1); the season a player changes
@@ -232,12 +234,13 @@ def _split_and_impute(
     outcome: str,
     feature_cols: tuple[str, ...],
     train_end_season: int = 2020,
-    test_end_season: int = 2024,
+    test_end_season: int = LAST_OPEN_SEASON,
     minimum_features_present: int | None = None,
     combined: pd.DataFrame | None = None,
     meaningful_trades_only: bool = False,
     train_start_season: int = 2010,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    refuse_sealed(max(train_end_season, test_end_season))
     if combined is None:
         combined = assemble_v3_combined()
     if meaningful_trades_only:
@@ -486,7 +489,7 @@ def _inv_signed_log(y: np.ndarray, scale: float = _SIGNED_LOG_SCALE) -> np.ndarr
 def backtest_outcome_v3(
     outcome: str,
     train_end_season: int = 2020,
-    test_end_season: int = 2024,
+    test_end_season: int = LAST_OPEN_SEASON,
     feature_cols: tuple[str, ...] | None = None,
     minimum_features_present: int | None = None,
     combined: pd.DataFrame | None = None,
@@ -628,7 +631,7 @@ def fit_v3_heteroscedastic(
 def backtest_outcome_v3_heteroscedastic(
     outcome: str,
     train_end_season: int = 2020,
-    test_end_season: int = 2024,
+    test_end_season: int = LAST_OPEN_SEASON,
     feature_cols: tuple[str, ...] | None = None,
     minimum_features_present: int | None = None,
     combined: pd.DataFrame | None = None,

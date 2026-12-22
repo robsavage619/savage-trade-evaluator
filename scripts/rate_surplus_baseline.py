@@ -27,6 +27,7 @@ from contextlib import contextmanager
 import numpy as np
 import pandas as pd
 
+from savage_trade_evaluator.modeling.v2.outcomes import refuse_sealed
 from savage_trade_evaluator.storage import db
 
 logger = logging.getLogger(__name__)
@@ -370,6 +371,7 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    refuse_sealed(_TEST_END)
     logger.info("Loading trade_player_xwoba_window…")
     df_window = _load_xwoba_window()
     logger.info("Loaded %d player-rows with Statcast coverage.", len(df_window))

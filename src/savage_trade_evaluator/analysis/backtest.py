@@ -22,7 +22,11 @@ def run_naive_baseline(
     end_season: int = 2024,
     outcome_window_years: int = 3,
 ) -> int:
-    """Evaluate every MLB-affiliated trade event in range and persist to DuckDB.
+    """Record what each club gained and gave up in every trade in range.
+
+    A record of what happened, not a scored forecast, so it covers sealed trades too: the feature
+    matrix takes its list of trades from these rows. Anything that fits or tests on the surplus
+    must read it through ``modeling.v2.outcomes``, which refuses sealed seasons.
 
     Args:
         start_season: First trade season to evaluate (inclusive).

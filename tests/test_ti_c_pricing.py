@@ -79,8 +79,8 @@ def test_sealed_trades_get_no_labels_and_never_mature() -> None:
     c = _conn()
     c.execute(
         "INSERT INTO trade_player_unified SELECT 9, 0, '2022-07-01', 2022, 3, 'P3', from_team_id,"
-        " from_team_bref, from_team_name, to_team_id, to_team_bref, to_team_name, 'deal'"
-        " FROM trade_player_unified WHERE trade_event_id = 1"
+        " from_team_bref, from_team_name, to_team_id, to_team_bref, to_team_name, 'deal',"
+        " from_org_id, to_org_id FROM trade_player_unified WHERE trade_event_id = 1"
     )
     c.execute("INSERT INTO bwar_player_seasons VALUES ('B', 3, 2022, 'AAA', 9.0, 99)")
     legs = ti_labels.add_labels(ti_labels.build_legs(c, 2010), c, horizon=5).set_index(

@@ -1,9 +1,9 @@
 """Production model fits: train on full historical data and cache to disk.
 
-The production fit trains on all available data up to TRAIN_END_SEASON (default
-2022). It is cached to ``data/model_cache/`` as ArviZ NetCDF (trace) + JSON
-sidecar (feature normalisation stats). Cache is invalidated when MODEL_VERSION
-or SCHEMA_VERSION changes.
+The production fit trains on all available data up to TRAIN_END_SEASON (the last
+season whose outcomes are not sealed). It is cached to ``data/model_cache/`` as ArviZ
+NetCDF (trace) + JSON sidecar (feature normalization stats). Cache is invalidated when
+MODEL_VERSION, SCHEMA_VERSION or TRAIN_END_SEASON changes.
 
 Usage::
 
@@ -26,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from savage_trade_evaluator.config import DATA_DIR
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.modeling.v3 import (
     V3_OUTCOME_FEATURES,
     V3FitResult,
@@ -42,8 +43,8 @@ logger = logging.getLogger(__name__)
 # Bump when model architecture or feature set changes — invalidates cached fits.
 MODEL_VERSION = "v3.2"
 
-# Train on data through this season; 2023-2024 trades are held for scenario scoring.
-TRAIN_END_SEASON = 2022
+# Later trades are forecast only: their outcomes are sealed.
+TRAIN_END_SEASON = LAST_OPEN_SEASON
 
 CACHE_DIR = DATA_DIR / "model_cache"
 
@@ -67,7 +68,11 @@ def _cache_valid(outcome: str) -> bool:
     try:
         with meta.open() as f:
             m = json.load(f)
-        return m.get("model_version") == MODEL_VERSION and m.get("schema_version") == SCHEMA_VERSION
+        return (
+            m.get("model_version") == MODEL_VERSION
+            and m.get("schema_version") == SCHEMA_VERSION
+            and m.get("train_end_season") == TRAIN_END_SEASON
+        )
     except (json.JSONDecodeError, OSError):
         return False
 
