@@ -48,6 +48,10 @@ BOOTSTRAPS = 400
 FOLD_SEASONS = {"trade": range(2014, 2018), "bench": range(2011, 2026)}
 SEALED_SEASONS = {"trade": 2022, "bench": 2026}
 SEALED_OPENS = {"trade": date(2028, 1, 1), "bench": date(2027, 1, 1)}
+# Trade classes already scored once, on 2026-12-16, without Rob's leave. They confirm nothing.
+EXPOSED_SEASONS = {"trade": frozenset({2022, 2023}), "bench": frozenset()}
+# Question id to the date and words Rob opened its sealed look with. A date alone opens nothing.
+OPENED_BY_ROB: dict[str, str] = {}
 
 AREAS = ("talent_aging", "club_context", "contracts_prospects")
 VERDICTS = ("supported", "killed", "confirmed", "refuted")
@@ -495,6 +499,8 @@ def _open_run(conn: duckdb.DuckDBPyConnection, question_id: str, split: str, scr
             )
         if _last_result(conn, question_id, "folds") is not True:
             raise RegistryError(f"{question_id} has not passed its folds")
+        if question_id not in OPENED_BY_ROB:
+            raise RegistryError(f"Rob has not opened sealed data for {question_id} (OPENED_BY_ROB)")
     row = conn.execute(
         "INSERT INTO runs (question_id, split, started_at, git_sha, script) "
         "VALUES (?, ?, ?, ?, ?) RETURNING run_id",
@@ -547,7 +553,9 @@ def _check_rows(rows: pd.DataFrame, split: str, instrument: str) -> None:
     if split == "folds":
         wrong = sorted(seasons - set(FOLD_SEASONS[instrument]))
     else:
-        wrong = sorted(s for s in seasons if s < SEALED_SEASONS[instrument])
+        wrong = sorted(
+            s for s in seasons if s < SEALED_SEASONS[instrument] or s in EXPOSED_SEASONS[instrument]
+        )
     if wrong:
         raise RegistryError(f"seasons {wrong} do not belong in a {split} run")
 
