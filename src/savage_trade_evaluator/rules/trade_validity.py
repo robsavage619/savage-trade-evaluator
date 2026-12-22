@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from savage_trade_evaluator.modeling.ti_price import TRADE_DEADLINES
 from savage_trade_evaluator.rules import control_evidence, rights, transactions
 from savage_trade_evaluator.storage import rights_holder
+from savage_trade_evaluator.storage.affiliate_parent import club_of, learn_parent_map
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -90,6 +91,30 @@ def _names(conn: duckdb.DuckDBPyConnection, ids: list[int]) -> dict[int, str]:
     ).fetchall()
     # The feed files a player to be named under id 0 with no name.
     return {int(i): str(n) for i, n, _ in rows if n and i > 0}
+
+
+def _filed_trades(
+    conn: duckdb.DuckDBPyConnection, ids: list[int], when: date, parent_map: ParentMap | None
+) -> dict[int, set[tuple[int | None, int | None]]]:
+    """(sending, receiving) club of each trade leg the feed files on ``when``, per player.
+
+    Same-day relays, Rule 5 picks moved on, and trades filed the day after they took effect leave
+    the holder read naming another club. The day's own trade leg settles who sent him.
+    """
+    rows = conn.execute(
+        """SELECT player_id, from_team_id, to_team_id FROM transactions
+           WHERE type_code = 'TR' AND player_id IN (SELECT unnest(?))
+             AND (date = ? OR effective_date = ?)""",
+        [ids, when, when],
+    ).fetchall()
+    out: dict[int, set[tuple[int | None, int | None]]] = {}
+    if rows:
+        pmap = learn_parent_map(conn) if parent_map is None else parent_map
+        clubs = {r[0] for r in conn.execute("SELECT mlb_team_id FROM teams").fetchall()}
+        for pid, a, b in rows:
+            leg = (club_of(pmap, clubs, when.year, a), club_of(pmap, clubs, when.year, b))
+            out.setdefault(pid, set()).add(leg)
+    return out
 
 
 def _on_40man_this_season(conn: duckdb.DuckDBPyConnection, pid: int, when: date) -> bool:
@@ -236,11 +261,23 @@ def check_trade(
     codes = {i: b for b, i in clubs.items()}
 
     holders = rights_holder.holders(conn, known, when, parent_map=parent_map)
+    filed = _filed_trades(conn, known, when, parent_map)
+    sent = {p for p in known if any(a == clubs.get(sender) for a, _ in filed.get(p, ()))}
+    done = bool(known) and all(
+        (clubs.get(sender), clubs.get(receiver)) in filed.get(p, ()) for p in known
+    )
+    by_date = assumed if done or hypothetical else refused
     for p in known:
         h = holders[p]
         who = f"{names[p]} ({p})"
         if h.state in ("unknown", "disputed"):
             assumed.append(f"{who} belongs to {sender} (record {h.state}: {h.evidence})")
+        elif p in sent and (h.state, h.team_id) != ("held", clubs.get(sender)):
+            was = codes.get(h.team_id, "no club") if h.team_id else "no club"
+            assumed.append(
+                f"{who} belongs to {sender}: the feed files his trade out of {sender} that day, "
+                f"though its last earlier move left him with {was}"
+            )
         elif h.state == "unsigned":
             contradiction.append(f"{who} is under no club's control since {h.date}")
         elif h.team_id != clubs.get(sender):
@@ -257,7 +294,7 @@ def check_trade(
             assumed.append(f"waivers cleared: {when} is after the {deadline} deadline")
         elif rostered:
             listed = ", ".join(names[p] for p in rostered)
-            contradiction.append(
+            by_date.append(
                 f"after the {deadline} deadline, and on a 40-man roster this season: {listed}"
             )
     verdict = transactions.check_transaction(
@@ -265,7 +302,7 @@ def check_trade(
     )
     for reason in verdict.reasons:
         if reason.startswith("blocked"):
-            contradiction.append(reason.removeprefix("blocked: "))
+            by_date.append(reason.removeprefix("blocked: "))
         elif "R-" in reason:
             assumed.append(reason.removeprefix("unknown: "))
 

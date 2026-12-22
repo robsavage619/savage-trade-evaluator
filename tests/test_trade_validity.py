@@ -164,3 +164,28 @@ def test_the_fit_refuses_a_half_loaded_season() -> None:
     c.execute("DELETE FROM bwar_pitching WHERE year_id = 2012 AND mlb_id % 2 = 0")
     with pytest.raises(ValueError, match=r"bwar_pitching is not loaded whole for \[2012\]"):
         structural.require_whole_seasons(c, 2010, 2014)
+
+
+def _file(c: duckdb.DuckDBPyConnection, day: str, pid: int, frm: int, to: int, took: str) -> None:
+    c.execute(
+        "INSERT INTO transactions (transaction_id, leg_index, date, effective_date, type_code, "
+        "from_team_id, to_team_id, player_id, player_name, season, source) "
+        "VALUES (nextval('t_ids'), 0, ?, ?, 'TR', ?, ?, ?, 'x', 2024, 't')",
+        [day, took, frm, to, pid],
+    )
+
+
+def test_a_trade_the_feed_files_that_day_is_conditional_not_refused(conn) -> None:
+    conn.execute("CREATE SEQUENCE t_ids START 100")
+    conn.execute("INSERT INTO teams (mlb_team_id, bref_code, name) VALUES (110, 'CCC', 'C')")
+    # relay: AAA to BBB to CCC on one day; the holder read still says AAA
+    _file(conn, "2024-07-01", VET, 108, 109, "2024-07-01")
+    _file(conn, "2024-07-01", VET, 109, 110, "2024-07-01")
+    relay = _check(conn, VET, sender="BBB", receiver="CCC", when=date(2024, 7, 1))
+    assert relay.status == "unverified" and "last earlier move left him with AAA" in str(relay)
+    # nobody filed CCC sending him that day
+    assert _check(conn, VET, sender="CCC", receiver="AAA", when=date(2024, 7, 1)).refusals
+    # a trade filed a day after it took effect, past the deadline, was still made
+    _file(conn, "2024-08-26", KID, 108, 109, "2024-08-25")
+    assert _check(conn, KID, when=date(2024, 8, 26)).status == "unverified"
+    assert _check(conn, KID, sender="BBB", receiver="AAA", when=date(2024, 8, 26)).refusals

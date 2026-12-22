@@ -373,6 +373,7 @@ def score_hypothetical(
         With players and both clubs given, ``validity`` holds the check, and ``captured_war``
         stops at the end of control. If the end is not on record there is no single number:
         ``captured_war["by_control_end"]`` has one summary per plausible last season.
+        ``captured_war["conditional_on"]`` lists what the record does not confirm.
 
     Raises:
         InvalidTradeError: If the trade contradicts the record.
@@ -426,6 +427,8 @@ def score_hypothetical(
                 "by_control_end": scored,
                 "note": next(iter(scored.values()))["note"],
             }
+
+        result["captured_war"]["conditional_on"] = list(check.assumptions)
 
     # Top-level convenience key: war_delta coverage (the primary outcome).
     war_fit = fits.get("war_delta")

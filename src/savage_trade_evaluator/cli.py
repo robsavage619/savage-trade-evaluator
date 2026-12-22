@@ -1398,8 +1398,13 @@ def score_trade(
     typer.echo("")
 
     validity = result["validity"]
-    for a in validity["assumptions"]:
-        typer.echo(f"  Assumed: {a}")
+    conditional = bool(validity["assumptions"])
+    if conditional:
+        typer.echo(
+            "  CONDITIONAL: the record does not confirm this trade. Captured WAR holds only if"
+        )
+        for a in validity["assumptions"]:
+            typer.echo(f"    - {a}")
     for pid, c in validity["control"].items():
         span = " or ".join(str(y) for y in c["ends"])
         typer.echo(f"  Control of {name_map.get(pid, pid)} ends: {span} ({c['basis']})")
@@ -1411,7 +1416,7 @@ def score_trade(
     typer.echo("  " + "─" * 58)
 
     for key, label in [
-        ("captured_war", "Captured WAR"),
+        ("captured_war", "Captured WAR [if]" if conditional else "Captured WAR"),
         ("war_delta", "WAR Delta"),
         ("dollar_surplus", "Dollar Surplus"),
         ("surplus_wins", "Surplus Wins"),

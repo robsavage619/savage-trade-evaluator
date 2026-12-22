@@ -636,6 +636,11 @@ def render(rec: dict[str, Any]) -> str:
     ]
     if rec["substitution"]:
         out.append(f"> Substitution note: {rec['substitution']}")
+    if assumed := (rec.get("validity") or {}).get("assumptions"):
+        out.append(
+            "> **CONDITIONAL: the record does not confirm this trade.** Every number below holds "
+            f"only if: {'; '.join(assumed)}."
+        )
     cu = rec["control_usability"]
     if cu["usable_as_control"] is False:
         out.append(
