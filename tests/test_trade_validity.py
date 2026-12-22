@@ -209,14 +209,15 @@ def test_a_silent_record_is_judged_by_last_seasons_club_and_says_so(conn) -> Non
 def test_a_rental_score_carries_its_known_bias(monkeypatch) -> None:
     import pandas as pd
 
+    when = date(2024, 7, 30)
     row = pd.DataFrame([dict.fromkeys(structural.FEATURES, 1.0)])
-    monkeypatch.setattr(structural, "hypothetical_features", lambda *_: (row, ""))
-    monkeypatch.setattr(structural, "production_fit", lambda: None)
+    monkeypatch.setattr(structural, "hypothetical_legs", lambda *_: (row, "", when))
+    monkeypatch.setattr(structural, "window_fit", lambda _: None)
+    monkeypatch.setattr(structural, "control_atoms", lambda *_: ())
     monkeypatch.setattr(structural, "export_params", lambda _: {})
     monkeypatch.setattr(structural, "side_atoms", lambda *_: ())
     monkeypatch.setattr(structural, "summarize_atoms", lambda *_: {"mean": 0.5})
-    when = date(2024, 7, 30)
-    assert "reads high" in structural.score_players([VET], when, {VET: 2024})["known_bias"]
+    assert "WAR high" in structural.score_players([VET], when, {VET: 2024})["known_bias"]
     assert structural.score_players([VET], when, {VET: 2026})["known_bias"] is None
 
 

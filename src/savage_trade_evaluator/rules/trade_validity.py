@@ -25,7 +25,7 @@ from savage_trade_evaluator.storage import rights_holder
 from savage_trade_evaluator.storage.affiliate_parent import club_of, learn_parent_map
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Mapping, Sequence
 
     import duckdb
 
@@ -167,7 +167,6 @@ def control_end(
         supplied: A contract end the caller states; it wins over the record.
     """
     first = when.year + (when.month >= 11)
-    horizon = when.year + WINDOW
     if supplied is not None:
         return ControlEnd((supplied,), "supplied by the caller")
     row = conn.execute(
@@ -178,6 +177,22 @@ def control_end(
         [pid, first, pid, first],
     ).fetchone()
     service, prior = row or (None, 0)
+    return end_on_record(when, service, prior, signings.get(pid, ()))
+
+
+def end_on_record(
+    when: date, service: float | None, prior: int, signings: Sequence[tuple[date, int]]
+) -> ControlEnd:
+    """Last season of control from facts already read.
+
+    Args:
+        when: Trade date.
+        service: Service time entering the first season with the new club, or None.
+        prior: MLB seasons before that one.
+        signings: His (date signed, last season) pairs, of any date.
+    """
+    first = when.year + (when.month >= 11)
+    horizon = when.year + WINDOW
     by_service = None
     if service is not None:
         days = int(service) * rights.DAYS_PER_YEAR + round((service - int(service)) * 1000)
@@ -187,10 +202,10 @@ def control_end(
             season=first,
             contract_end_season=first,
         ).control_through
-    signed = [s for s in signings.get(pid, ()) if s[0] < when and s[1] >= first]
+    signed = [s for s in signings if s[0] < when and s[1] >= first]
     if signed:
         on = max(day for day, _ in signed)
-        said = {last for day, last in signings[pid] if day == on}
+        said = {last for day, last in signings if day == on}
         ends = {min(max(last, first, by_service or 0), horizon) for last in said}
         basis = f"free-agent contract signed {on}"
         if len(ends) > 1:
