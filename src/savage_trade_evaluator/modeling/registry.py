@@ -24,10 +24,10 @@ import subprocess
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
-from statistics import NormalDist
 from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
+from scipy.stats import t as student_t
 
 from savage_trade_evaluator.config import DATA_DIR
 
@@ -105,6 +105,7 @@ ALTER TABLE runs ADD COLUMN IF NOT EXISTS script VARCHAR;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS rows_sha256 VARCHAR;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS code_sha256 VARCHAR;
 ALTER TABLE runs ADD COLUMN IF NOT EXISTS fold_gains VARCHAR;
+ALTER TABLE runs ADD COLUMN IF NOT EXISTS degrees_freedom DOUBLE;
 -- A specialist proposes a lead for a scored test; the methodologist rules on it.
 CREATE SEQUENCE IF NOT EXISTS review_id_seq;
 CREATE TABLE IF NOT EXISTS reviews (
@@ -558,8 +559,9 @@ def score(conn: duckdb.DuckDBPyConnection, question_id: str, split: Split, scrip
     the error, such as a trade or a player), ``fold`` and ``season``, and ``gain(rows)``,
     the improvement in the predicted direction on any subset of those rows. The registry
     calls ``gain`` on all rows, on each fold and on resampled clusters. The bar is a
-    one-sided z test at ``per_test_alpha()`` and, for fold runs, a better score in at
-    least ``MIN_FOLDS_BETTER`` folds.
+    one-sided t test at ``per_test_alpha()``, with degrees of freedom from the clusters
+    that move the gain, and for fold runs a better score in at least ``MIN_FOLDS_BETTER``
+    folds.
 
     Raises:
         RegistryError: The contract forbids the run, or its rows. A run that got as far
@@ -573,7 +575,7 @@ def score(conn: duckdb.DuckDBPyConnection, question_id: str, split: Split, scrip
         _check_rows(rows, split, _instrument(conn, question_id))
         gain = float(module.gain(rows))
         folds = {str(k): float(module.gain(g)) for k, g in rows.groupby("fold")}
-        std_error = _cluster_error(rows, module.gain)
+        std_error, dof = _cluster_error(rows, module.gain)
     except Exception as exc:
         conn.execute(
             "UPDATE runs SET finished_at = ?, passed = FALSE, error = ? WHERE run_id = ?",
@@ -581,27 +583,43 @@ def score(conn: duckdb.DuckDBPyConnection, question_id: str, split: Split, scrip
         )
         raise
     better = sum(g > 0 for g in folds.values())
-    passed = std_error > 0 and gain / std_error > NormalDist().inv_cdf(1 - per_test_alpha())
+    passed = bool(std_error > 0 and gain / std_error > student_t.isf(per_test_alpha(), dof))
     if split == "folds":
         passed = passed and better >= MIN_FOLDS_BETTER
     content = rows.to_csv(index=False).encode()
     conn.execute(
         "UPDATE runs SET finished_at = ?, gain = ?, std_error = ?, folds_better = ?, n = ?, "
-        "passed = ?, rows_sha256 = ?, code_sha256 = ?, fold_gains = ? WHERE run_id = ?",
+        "passed = ?, rows_sha256 = ?, code_sha256 = ?, fold_gains = ?, degrees_freedom = ? "
+        "WHERE run_id = ?",
         [
             datetime.now(UTC), gain, std_error, better, len(rows), passed,
-            hashlib.sha256(content).hexdigest(), _package_sha(), json.dumps(folds), run_id,
+            hashlib.sha256(content).hexdigest(), _package_sha(), json.dumps(folds),
+            dof, run_id,
         ],
     )  # fmt: skip
     return run_id
 
 
-def _cluster_error(rows: pd.DataFrame, gain: Any) -> float:
-    """Bootstrap standard error of ``gain`` over whole clusters, from a fixed seed."""
+def _cluster_error(rows: pd.DataFrame, gain: Any) -> tuple[float, float]:
+    """Standard error of ``gain`` over whole clusters, and its degrees of freedom.
+
+    The bootstrap error is too small when few clusters carry the gain, so the
+    leave-one-cluster-out error is used when it is larger. The degrees of freedom come from
+    how unevenly dropping each cluster moves the gain: three tested players among two
+    hundred count as about three.
+    """
     rng = np.random.default_rng(20261129)
-    members = [np.asarray(ix) for ix in rows.groupby("cluster").indices.values()]
-    if len(members) < 2:
-        return 0.0
+    owner, names = rows["cluster"].factorize()
+    if len(names) < 2:
+        return 0.0, 1.0
+    members = [np.flatnonzero(owner == i) for i in range(len(names))]
     draws = (rng.integers(0, len(members), len(members)) for _ in range(BOOTSTRAPS))
     gains = [gain(rows.iloc[np.concatenate([members[i] for i in d])]) for d in draws]
-    return float(np.std(gains, ddof=1))
+    without = np.array([gain(rows[owner != i]) for i in range(len(names))], dtype=float)
+    moved = without - without.mean()
+    if not moved.any():
+        return 0.0, 1.0
+    left_out = np.sqrt((1 - 1 / len(names)) * (moved**2).sum())
+    dof = (moved**2).sum() ** 2 / (moved**4).sum()
+    error = float(np.maximum(np.std(gains, ddof=1), left_out))
+    return error, float(np.clip(dof, 1, len(names) - 1))
