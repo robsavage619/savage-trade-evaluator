@@ -1512,7 +1512,7 @@ def build_value_matrix_cmd(
     """Score every candidate player against all 29-30 clubs and cache the result.
 
     Builds the N-player x 30-club value matrix used by ``suggest-cycles``.
-    Logs progress every 10 players. Writes to data/trade_value_matrix/matrix_{season}.parquet.
+    Logs progress every 10 players. Writes to data/trade_value_matrix/.
 
     Example:
         ste build-value-matrix --season 2025 --pool-size 100

@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from savage_trade_evaluator.analysis import trade_cycles
 from savage_trade_evaluator.modeling import production_fit, v3_multilevel
 from savage_trade_evaluator.modeling.feature_assembler import assemble_hypothetical
 from savage_trade_evaluator.modeling.v2.features import ALL_FEATURES, build_feature_matrix
@@ -133,6 +134,21 @@ def test_a_cached_fit_on_other_columns_or_meanings_is_refused_by_name(
         assert key in caplog.text
     production_fit._meta_path("war_delta").write_text(json.dumps(good))
     assert production_fit._cache_valid("war_delta")
+
+
+def test_a_value_matrix_from_an_older_model_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(trade_cycles, "MATRIX_DIR", tmp_path)
+    matrix = pd.DataFrame({"mlb_id": [HITTER]})
+    matrix.to_parquet(tmp_path / "matrix_2025.parquet")  # how it was saved up to v3.2
+    monkeypatch.setattr(trade_cycles, "MODEL_VERSION", "v3.2", raising=False)
+    trade_cycles.save_matrix(matrix, 2025)
+    monkeypatch.setattr(trade_cycles, "MODEL_VERSION", "v3.3", raising=False)
+    with pytest.raises(FileNotFoundError, match=r"scored by model v3\.3"):
+        trade_cycles.load_matrix(2025)
+    trade_cycles.save_matrix(matrix, 2025)
+    pd.testing.assert_frame_equal(trade_cycles.load_matrix(2025), matrix)
 
 
 def test_the_multilevel_fit_runs(monkeypatch: pytest.MonkeyPatch) -> None:

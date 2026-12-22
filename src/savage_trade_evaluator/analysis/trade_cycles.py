@@ -32,6 +32,7 @@ import pandas as pd
 
 from savage_trade_evaluator.config import DATA_DIR
 from savage_trade_evaluator.modeling.feature_assembler import assemble_hypothetical
+from savage_trade_evaluator.modeling.production_fit import MODEL_VERSION
 from savage_trade_evaluator.modeling.scenario_engine import score_hypothetical
 from savage_trade_evaluator.rules import trade_validity
 from savage_trade_evaluator.storage import db
@@ -202,10 +203,15 @@ def build_value_matrix(
     return pd.DataFrame(rows)
 
 
+def _matrix_path(season: int) -> Path:
+    """Named for the model that scored it, so a matrix from an older model is never read."""
+    return MATRIX_DIR / f"matrix_{season}_{MODEL_VERSION}.parquet"
+
+
 def save_matrix(df: pd.DataFrame, season: int) -> Path:
-    """Write the value matrix to data/trade_value_matrix/matrix_{season}.parquet."""
+    """Write the value matrix to data/trade_value_matrix/."""
     MATRIX_DIR.mkdir(parents=True, exist_ok=True)
-    path = MATRIX_DIR / f"matrix_{season}.parquet"
+    path = _matrix_path(season)
     df.to_parquet(path, index=False)
     logger.info("saved value matrix: %s (%d rows)", path, len(df))
     return path
@@ -216,10 +222,10 @@ def load_matrix(season: int) -> pd.DataFrame:
 
     Raises FileNotFoundError with a clear action message if not built yet.
     """
-    path = MATRIX_DIR / f"matrix_{season}.parquet"
+    path = _matrix_path(season)
     if not path.exists():
         raise FileNotFoundError(
-            f"No value matrix for season {season}. "
+            f"No value matrix for season {season} scored by model {MODEL_VERSION}. "
             f"Build it first: ste build-value-matrix --season {season}"
         )
     return pd.read_parquet(path)
