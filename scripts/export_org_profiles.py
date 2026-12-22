@@ -146,7 +146,7 @@ def export_for_team(conn: duckdb.DuckDBPyConnection, bref: str) -> dict[str, Any
                SUM(CASE WHEN surplus > 0 THEN 1 ELSE 0 END) AS n_positive,
                MIN(surplus) AS min_surplus,
                MAX(surplus) AS max_surplus
-        FROM naive_baseline_results
+        FROM naive_baseline_open
         WHERE team_bref = ? AND outcome_window_years = 3
         """,
         [bref],
@@ -258,7 +258,7 @@ def export_for_team(conn: duckdb.DuckDBPyConnection, bref: str) -> dict[str, Any
         ),
         trade AS (
             SELECT AVG(surplus) AS mean_surplus, COUNT(*) AS n_trades
-            FROM naive_baseline_results WHERE team_bref = ? AND outcome_window_years = 3
+            FROM naive_baseline_open WHERE team_bref = ? AND outcome_window_years = 3
         )
         SELECT dev.dev_war, trade.mean_surplus, trade.n_trades
         FROM dev, trade

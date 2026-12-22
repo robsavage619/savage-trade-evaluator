@@ -10,7 +10,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.storage import db
 
 if TYPE_CHECKING:
@@ -47,7 +46,7 @@ def trades_with_war_player(min_war_t_minus_1: float = 2.0) -> TradeScopeCount:
         rows = conn.execute(
             """
             SELECT trade_season, COUNT(DISTINCT trade_event_id)
-            FROM trade_player_war_window
+            FROM trade_player_war_record
             WHERE war_t_minus_1 >= ?
               AND from_team_bref IS NOT NULL AND to_team_bref IS NOT NULL
             GROUP BY trade_season ORDER BY trade_season
@@ -75,7 +74,7 @@ def war_outcome_window_summary(window_years: int = 3) -> pd.DataFrame:
             WHERE from_team_bref IS NOT NULL AND to_team_bref IS NOT NULL
               AND trade_season <= ?
             """,
-            [min(2024 - window_years, LAST_OPEN_SEASON)],
+            [2024 - window_years],
         ).df()
     return df
 
@@ -95,7 +94,7 @@ def biggest_dev_fit_jumps(season: int, top_n: int = 10) -> pd.DataFrame:
                    whiff_percent_t_plus_1,
                    fb_spin_t_minus_1, fb_spin_t_plus_1,
                    curve_spin_t_minus_1, curve_spin_t_plus_1
-            FROM trade_player_arsenal_window
+            FROM trade_player_arsenal_record
             WHERE trade_season = ?
               AND k_percent_t_minus_1 IS NOT NULL
               AND k_percent_t_plus_1 IS NOT NULL

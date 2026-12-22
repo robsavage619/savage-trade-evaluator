@@ -60,7 +60,7 @@ def compute_cost_controlled_surplus(
 ) -> tuple[float, str]:
     """Compute term 1: realized WAR x $/WAR - actual salary during cost-control period.
 
-    Queries ``trade_player_war_window`` for realized WAR and joins to
+    Queries ``trade_player_war_record`` for realized WAR and joins to
     ``bwar_batting`` / ``bwar_pitching`` for salary data. If salary is missing
     or null for any player-season, that player's salary contribution is treated
     as 0 and noted.
@@ -93,7 +93,7 @@ def compute_cost_controlled_surplus(
     war_expr = " + ".join(war_cols)
 
     # Pull realized WAR per player received by this team, with salary from bwar.
-    # trade_player_war_window already carries to_team_bref; join bwar on mlb_id.
+    # trade_player_war_record already carries to_team_bref; join bwar on mlb_id.
     # Sum salary over [trade_season, trade_season + outcome_window_years].
     rows = conn.execute(
         f"""
@@ -102,7 +102,7 @@ def compute_cost_controlled_surplus(
                 w.mlb_player_id,
                 w.trade_season,
                 ({war_expr}) AS realized_war
-            FROM trade_player_war_window w
+            FROM trade_player_war_record w
             WHERE w.trade_event_id = ?
               AND w.to_team_bref   = ?
         ),
@@ -291,7 +291,7 @@ def evaluate(
                 SUM(w.war_t_plus_1 + w.war_t_plus_2 + w.war_t_plus_3), 0
             ) AS delta_war,
             w.trade_season
-        FROM trade_player_war_window w
+        FROM trade_player_war_record w
         JOIN team_season_features tsf
             ON tsf.bref_code   = w.to_team_bref
            AND tsf.season       = w.trade_season

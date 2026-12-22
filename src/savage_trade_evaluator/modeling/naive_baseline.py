@@ -97,7 +97,7 @@ def _player_outcome_war(
     expr = " + ".join(cols)
     sql = f"""
         SELECT MAX({expr}) AS war_sum
-        FROM trade_player_war_window
+        FROM trade_player_war_record
         WHERE mlb_player_id = ?
           AND trade_season = ?
           {"AND to_team_bref = ?" if receiver_bref is not None else ""}

@@ -17,7 +17,7 @@ from savage_trade_evaluator.modeling.three_term_value import (
 # ---------------------------------------------------------------------------
 
 _SETUP_SQL = """
-CREATE TABLE trade_player_war_window (
+CREATE TABLE trade_player_war_record (
     trade_event_id  INTEGER,
     mlb_player_id   INTEGER,
     to_team_bref    VARCHAR,
@@ -57,7 +57,7 @@ def test_surplus_sums_salary_over_window() -> None:
 
     # One player received in 2020, 4 WAR total (1 trade-year + 3 T+1..T+3)
     conn.execute(
-        "INSERT INTO trade_player_war_window VALUES (1, 100, 'HOU', 2020, 1.0, 1.0, 1.0, 1.0)"
+        "INSERT INTO trade_player_war_record VALUES (1, 100, 'HOU', 2020, 1.0, 1.0, 1.0, 1.0)"
     )
     # Salary rows for seasons 2020, 2021, 2022, 2023 — $10M each
     for yr in range(2020, 2024):
@@ -81,7 +81,7 @@ def test_surplus_not_avg_over_window() -> None:
     conn = _conn_with_schema()
 
     conn.execute(
-        "INSERT INTO trade_player_war_window VALUES (2, 200, 'NYY', 2019, 0.0, 2.0, 2.0, 2.0)"
+        "INSERT INTO trade_player_war_record VALUES (2, 200, 'NYY', 2019, 0.0, 2.0, 2.0, 2.0)"
     )
     for yr in range(2019, 2023):
         conn.execute("INSERT INTO bwar_pitching VALUES (200, ?, 10_000_000.0)", [yr])
@@ -104,7 +104,7 @@ def test_two_way_player_salary_deduped() -> None:
 
     # One player, one season, $12M in batting AND $12M in pitching → should count $12M once
     conn.execute(
-        "INSERT INTO trade_player_war_window VALUES (3, 300, 'LAD', 2021, 0.0, 1.0, 1.0, 1.0)"
+        "INSERT INTO trade_player_war_record VALUES (3, 300, 'LAD', 2021, 0.0, 1.0, 1.0, 1.0)"
     )
     conn.execute("INSERT INTO bwar_batting  VALUES (300, 2021, 12_000_000.0)")
     conn.execute("INSERT INTO bwar_pitching VALUES (300, 2021, 12_000_000.0)")
@@ -124,7 +124,7 @@ def test_missing_salary_treated_as_zero_with_note() -> None:
     conn = _conn_with_schema()
 
     conn.execute(
-        "INSERT INTO trade_player_war_window VALUES (4, 400, 'BOS', 2018, 0.0, 2.0, 2.0, 2.0)"
+        "INSERT INTO trade_player_war_record VALUES (4, 400, 'BOS', 2018, 0.0, 2.0, 2.0, 2.0)"
     )
     # No salary rows inserted
 
@@ -143,7 +143,7 @@ def test_salary_outside_window_excluded() -> None:
     conn = _conn_with_schema()
 
     conn.execute(
-        "INSERT INTO trade_player_war_window VALUES (5, 500, 'ATL', 2020, 0.0, 1.0, 1.0, 1.0)"
+        "INSERT INTO trade_player_war_record VALUES (5, 500, 'ATL', 2020, 0.0, 1.0, 1.0, 1.0)"
     )
     # Only add salary for year 2024, which is outside trade_season + 3 = 2023
     conn.execute("INSERT INTO bwar_batting VALUES (500, 2024, 10_000_000.0)")

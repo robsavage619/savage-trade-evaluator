@@ -158,7 +158,7 @@ def surplus_distribution() -> pd.DataFrame:
                    ROUND(median(surplus), 3) AS median_surplus,
                    ROUND(MIN(surplus), 3) AS worst,
                    ROUND(MAX(surplus), 3) AS best
-            FROM naive_baseline_results
+            FROM naive_baseline_open
             GROUP BY trade_season
             ORDER BY trade_season
             """,

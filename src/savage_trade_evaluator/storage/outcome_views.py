@@ -17,6 +17,13 @@ Views provided:
   WAR in the years T-1 (the GM-knew baseline), T (split by stint), T+1,
   T+2, T+3 (realized outcome window). Default outcome metric = WAR; swap
   by editing this view or building a sibling with a different stat.
+* ``trade_player_war_record``: the same columns for every trade, sealed ones included.
+
+What followed a trade from ``TRADE_SEAL_FROM`` on is sealed (docs/EXPERIMENT_PROTOCOL.md). Every
+``*_window`` and ``*_outcome`` view and ``naive_baseline_open`` leave those trades out, and
+``trade_with_context`` keeps their features but not their surplus, so a comparison cannot reach
+them by accident. The ``*_record`` views hold them, for showing one trade's own history or reading
+pre-trade columns; do not average or compare post-trade columns from a record view.
 
 These are *views*, not materialized tables — DuckDB recomputes on demand. The
 joins are cheap given the indexes we have on transactions and bwar_*.
@@ -26,10 +33,23 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from savage_trade_evaluator.modeling.bench import TRADE_SEAL_FROM
 from savage_trade_evaluator.storage import affiliate_parent
 
 if TYPE_CHECKING:
     import duckdb
+
+
+def _open_window(kind: str) -> str:
+    """The record view's trades that are not sealed.
+
+    Rows are left out, not blanked: a reader that counts a missing season as 0 WAR would turn a
+    blank into a result.
+    """
+    return f"""
+    CREATE OR REPLACE VIEW trade_player_{kind}_window AS
+    SELECT * FROM trade_player_{kind}_record WHERE trade_season < {TRADE_SEAL_FROM}
+    """
 
 
 VIEW_STATEMENTS: tuple[str, ...] = (
@@ -146,7 +166,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     LEFT JOIN teams m ON m.mlb_team_id = a.mlb_team_id
     """,
     """
-    CREATE OR REPLACE VIEW trade_player_war_window AS
+    CREATE OR REPLACE VIEW trade_player_war_record AS
     -- war_rep is the part of WAR that playing time alone earns (replacement runs), for hitters and
     -- pitchers; war minus war_rep is how well he played. pa is batting only.
     WITH season_war AS (
@@ -223,8 +243,9 @@ VIEW_STATEMENTS: tuple[str, ...] = (
                               AND rcvr.year_id  = t.trade_season
                               AND rcvr.bref_code = t.to_team_bref
     """,
+    _open_window("war"),
     """
-    CREATE OR REPLACE VIEW trade_player_xwoba_window AS
+    CREATE OR REPLACE VIEW trade_player_xwoba_record AS
     -- Statcast-era only (2015+). xwOBA is the regression-to-mean baseline that
     -- filters BABIP noise out of trade-outcome assessment. Returns NULL for
     -- pre-2015 trades or players without Savant coverage.
@@ -260,8 +281,9 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     LEFT JOIN statcast_batting_expected t5
         ON t5.player_id    = t.mlb_player_id AND t5.year    = t.trade_season + 5
     """,
+    _open_window("xwoba"),
     """
-    CREATE OR REPLACE VIEW trade_player_xera_window AS
+    CREATE OR REPLACE VIEW trade_player_xera_record AS
     -- Pitcher analog: xERA windows from Statcast pitching-expected. Lower is
     -- better. Returns NULL for non-pitcher trades or pre-2015 events.
     SELECT
@@ -290,6 +312,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     LEFT JOIN statcast_pitching_expected t3
         ON t3.player_id    = t.mlb_player_id AND t3.year    = t.trade_season + 3
     """,
+    _open_window("xera"),
     """
     CREATE OR REPLACE VIEW trade_player_dev_signature AS
     -- Per (trade_event, receiving_team), aggregate the acquired players' pre-trade
@@ -447,7 +470,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
         bref_code || '_' || COALESCE(decision_maker, 'UNKNOWN') AS regime_id
     FROM top_role
     """,
-    """
+    f"""
     CREATE OR REPLACE VIEW trade_xera_outcome AS
     -- Rate-based pitcher outcome per (trade_event, receiver): mean Δ xERA of
     -- acquired pitchers with Statcast data. xERA inverts the goodness scale
@@ -463,10 +486,11 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     JOIN statcast_pitching_expected post
         ON post.player_id = t.mlb_player_id AND post.year = t.trade_season + 1
     WHERE t.to_team_bref IS NOT NULL
+      AND t.trade_season < {TRADE_SEAL_FROM}
       AND prior.xera IS NOT NULL AND post.xera IS NOT NULL
     GROUP BY t.trade_event_id, t.to_team_bref
     """,
-    """
+    f"""
     CREATE OR REPLACE VIEW trade_kpct_outcome AS
     -- Rate-based pitcher outcome per (trade_event, receiver): mean Δ K-pct
     -- percentile rank of acquired pitchers. Higher = more strikeouts.
@@ -481,6 +505,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     JOIN statcast_pitcher_percentile_ranks post
         ON post.player_id = t.mlb_player_id AND post.year = t.trade_season + 1
     WHERE t.to_team_bref IS NOT NULL
+      AND t.trade_season < {TRADE_SEAL_FROM}
       AND prior.k_percent IS NOT NULL AND post.k_percent IS NOT NULL
     GROUP BY t.trade_event_id, t.to_team_bref
     """,
@@ -618,7 +643,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     WHERE tpu.to_team_bref IS NOT NULL
     GROUP BY tpu.trade_event_id, tpu.to_team_bref
     """,
-    """
+    f"""
     CREATE OR REPLACE VIEW trade_with_context AS
     -- Joins naïve baseline surplus to per-team-season context features for
     -- both receiving and giving sides. This is the row shape the V2 model
@@ -628,9 +653,9 @@ VIEW_STATEMENTS: tuple[str, ...] = (
         nbr.trade_season,
         nbr.outcome_window_years,
         nbr.team_bref AS receiver_bref,
-        nbr.surplus,
-        nbr.war_received,
-        nbr.war_given_up,
+        CASE WHEN nbr.trade_season < {TRADE_SEAL_FROM} THEN nbr.surplus END AS surplus,
+        CASE WHEN nbr.trade_season < {TRADE_SEAL_FROM} THEN nbr.war_received END AS war_received,
+        CASE WHEN nbr.trade_season < {TRADE_SEAL_FROM} THEN nbr.war_given_up END AS war_given_up,
         tsf.prior_year_war AS receiver_prior_year_war,
         tsf.org_dev_fit_pitching AS receiver_dev_fit_pitching,
         tsf.org_dev_fit_hitting AS receiver_dev_fit_hitting,
@@ -673,7 +698,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
         AND pa.receiver_bref = nbr.team_bref
     """,
     """
-    CREATE OR REPLACE VIEW trade_player_arsenal_window AS
+    CREATE OR REPLACE VIEW trade_player_arsenal_record AS
     -- Pitcher-arsenal percentile ranks at T-1 and T+1. The "did the receiving
     -- team's dev system change this pitcher's arsenal" question lives here.
     -- Higher percentile = better. Statcast-era only.
@@ -706,6 +731,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     LEFT JOIN statcast_pitcher_percentile_ranks post
         ON post.player_id  = t.mlb_player_id AND post.year  = t.trade_season + 1
     """,
+    _open_window("arsenal"),
     """
     CREATE OR REPLACE VIEW trade_player_demographics AS
     -- Each trade leg joined to real demographic data from mlb_people +
@@ -769,7 +795,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     GROUP BY trade_event_id, to_team_bref
     """,
     """
-    CREATE OR REPLACE VIEW trade_player_pitch_movement_window AS
+    CREATE OR REPLACE VIEW trade_player_pitch_movement_record AS
     -- Per trade leg, the acquired pitcher's pitch arsenal physics at T-1 vs T+1
     -- (Statcast 2015+ only). Lets us test whether the pitcher's intrinsic stuff
     -- changed pre/post-trade — separates dev-fit from RTM.
@@ -799,6 +825,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
         AND pm_post.year = t.trade_season + 1
         AND pm_post.pitch_type = pm_prior.pitch_type
     """,
+    _open_window("pitch_movement"),
     """
     CREATE OR REPLACE VIEW team_season_run_environment AS
     -- Per (team, season): average runs per game scored at home vs road games
@@ -1075,7 +1102,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     """,
     # FG alternate outcome views — metric-agnostic claim (wRC+, FIP, xFIP, SIERA).
     # FG batting leaders keyed on mlbam_id (100% populated after last ingest, 2010-2024).
-    """
+    f"""
     CREATE OR REPLACE VIEW trade_fg_wrc_outcome AS
     SELECT
         t.trade_event_id,
@@ -1088,10 +1115,11 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     JOIN fangraphs_batting_leaders post
         ON post.mlbam_id  = t.mlb_player_id AND post.season  = t.trade_season + 1
     WHERE t.to_team_bref IS NOT NULL
+      AND t.trade_season < {TRADE_SEAL_FROM}
       AND prior.wrc_plus IS NOT NULL AND post.wrc_plus IS NOT NULL
     GROUP BY t.trade_event_id, t.to_team_bref
     """,
-    """
+    f"""
     CREATE OR REPLACE VIEW trade_fg_fip_outcome AS
     SELECT
         t.trade_event_id,
@@ -1104,10 +1132,11 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     JOIN fangraphs_pitching_leaders post
         ON post.mlbam_id  = t.mlb_player_id AND post.season  = t.trade_season + 1
     WHERE t.to_team_bref IS NOT NULL
+      AND t.trade_season < {TRADE_SEAL_FROM}
       AND prior.fip IS NOT NULL AND post.fip IS NOT NULL
     GROUP BY t.trade_event_id, t.to_team_bref
     """,
-    """
+    f"""
     CREATE OR REPLACE VIEW trade_fg_xfip_outcome AS
     SELECT
         t.trade_event_id,
@@ -1120,10 +1149,11 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     JOIN fangraphs_pitching_leaders post
         ON post.mlbam_id  = t.mlb_player_id AND post.season  = t.trade_season + 1
     WHERE t.to_team_bref IS NOT NULL
+      AND t.trade_season < {TRADE_SEAL_FROM}
       AND prior.xfip IS NOT NULL AND post.xfip IS NOT NULL
     GROUP BY t.trade_event_id, t.to_team_bref
     """,
-    """
+    f"""
     CREATE OR REPLACE VIEW trade_fg_siera_outcome AS
     SELECT
         t.trade_event_id,
@@ -1136,8 +1166,14 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     JOIN fangraphs_pitching_leaders post
         ON post.mlbam_id  = t.mlb_player_id AND post.season  = t.trade_season + 1
     WHERE t.to_team_bref IS NOT NULL
+      AND t.trade_season < {TRADE_SEAL_FROM}
       AND prior.siera IS NOT NULL AND post.siera IS NOT NULL
     GROUP BY t.trade_event_id, t.to_team_bref
+    """,
+    f"""
+    CREATE OR REPLACE VIEW naive_baseline_open AS
+    -- naive_baseline_results without the sealed trades: for averages and comparisons.
+    SELECT * FROM naive_baseline_results WHERE trade_season < {TRADE_SEAL_FROM}
     """,
     # FV consensus view: TJStats + MLB Pipeline (MLBAM-keyed sources only).
     # FG Board excluded — name-matched, not MLBAM-keyed.
