@@ -27,6 +27,12 @@ WAR_FLOOR = 0.99  # WAR only accumulates; allow rounding and small corrections
 # .241 to .244 for hitters and .169 for pitchers.
 WAR_PER_GAME = {"bwar_batting": 0.2425, "bwar_pitching": 0.169}
 WAR_RATE_TOLERANCE = 0.10
+# A player who has not played since the last good run cannot have gained or lost WAR, so a move
+# means the source changed what it credits, even when the league total holds still. Rounding and
+# ordinary corrections come to about .01 a player; a new defense or position scale moves
+# regulars by .1 or more.
+SAME_GAMES_TOLERANCE = 0.05
+MIN_SAME_GAMES_PLAYERS = 100
 MIN_DECIDED_GAMES = 300  # before this, a source one day behind the standings looks like a change
 MAX_GAMES = 162
 MIN_ROSTER = 25
@@ -224,6 +230,14 @@ def collect_metrics(conn: duckdb.DuckDBPyConnection, season: int) -> dict[str, A
         metrics[f"war_rate:{table}"] = conn.execute(
             f"SELECT SUM(war) / NULLIF(SUM(g), 0) FROM {table} WHERE year_id = ?", [season]
         ).fetchone()[0]
+        metrics[f"war_by_player:{table}"] = {
+            key: [g, float(war)]
+            for key, g, war in conn.execute(
+                f"SELECT concat_ws(':', year_id, bref_id, stint_id), g, war FROM {table} "
+                "WHERE year_id IN (?, ?) AND g > 0 AND war IS NOT NULL",
+                [season, season - 1],
+            ).fetchall()
+        }
     metrics["bwar_batting_max_g"] = int(games)
     metrics["standings_wins"] = int(
         conn.execute(
@@ -233,13 +247,45 @@ def collect_metrics(conn: duckdb.DuckDBPyConnection, season: int) -> dict[str, A
     return metrics
 
 
+def _same_games_same_war(metrics: dict[str, Any], baseline: dict[str, Any]) -> list[Gate]:
+    """Gates on WAR holding still for players whose games did not change since the last good run."""
+    gates = []
+    for table in WAR_PER_GAME:
+        now = metrics.get(f"war_by_player:{table}", {})
+        before = baseline.get(f"war_by_player:{table}", {})
+        idle = [
+            (g, abs(war - before[key][1]))
+            for key, (g, war) in now.items()
+            if key in before and before[key][0] == g
+        ]
+        if len(idle) < MIN_SAME_GAMES_PLAYERS:
+            continue
+        moved = sum(g * d for g, d in idle) / sum(g for g, _ in idle)
+        gates.append(
+            Gate(
+                f"{table}:same games same war",
+                "fail",
+                moved <= SAME_GAMES_TOLERANCE,
+                f"{moved:.3f} WAR moved per player across {len(idle)} who have not played since "
+                f"the last good run (limit {SAME_GAMES_TOLERANCE}); a shift means the source "
+                "changed what it credits",
+            )
+        )
+    return gates
+
+
 def check_regression(metrics: dict[str, Any], baseline: dict[str, Any] | None) -> list[Gate]:
-    """Gates against the last good run. No baseline (first run) or a new season passes."""
+    """Gates against the last good run. No baseline (first run) or a new season passes.
+
+    WAR for players who have not played since is compared across a season change too: the
+    season just finished is in both runs.
+    """
+    gates = _same_games_same_war(metrics, baseline or {})
     if not baseline or baseline.get("season") != metrics["season"]:
         return [
-            Gate("regression", "fail", True, "no baseline for this season; recorded for next run")
+            *gates,
+            Gate("regression", "fail", True, "no baseline for this season; recorded for next run"),
         ]
-    gates = []
     for key, value in metrics.items():
         if not key.startswith("rows:"):
             continue

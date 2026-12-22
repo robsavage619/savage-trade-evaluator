@@ -21,19 +21,20 @@ def _db(
         stale = t.name in frozen or (spotrac_stale and t.name.startswith("spotrac"))
         conn.execute(
             f"CREATE TABLE {t.name} ({t.season_col} INTEGER, ingested_at TIMESTAMP, "
-            "war DOUBLE, g INTEGER, wins INTEGER, losses INTEGER)"
+            "war DOUBLE, g INTEGER, wins INTEGER, losses INTEGER, bref_id VARCHAR, "
+            "stint_id INTEGER)"
         )
-        for _ in range(100):
+        for i in range(100):
             conn.execute(
-                f"INSERT INTO {t.name} VALUES (2026, ?, ?, ?, ?, ?)",
-                [STALE if stale else NOW, 1.0, 162, 80, 60],
+                f"INSERT INTO {t.name} VALUES (2026, ?, ?, ?, ?, ?, ?, 1)",
+                [STALE if stale else NOW, 1.0, 162, 80, 60, f"p{i}"],
             )
     # 30 clubs with 90 wins are 2,700 games.
     for table, rate in q.WAR_PER_GAME.items():
         conn.execute(f"UPDATE {table} SET war = ?", [rate * 27])
     conn.execute("DELETE FROM standings")
     for _ in range(clubs):
-        conn.execute("INSERT INTO standings VALUES (2026, ?, 1.0, 100, 90, 72)", [NOW])
+        conn.execute("INSERT INTO standings VALUES (2026, ?, 1.0, 100, 90, 72, NULL, NULL)", [NOW])
     conn.execute(
         "CREATE TABLE team_rosters (team_bref VARCHAR, season INTEGER, ingested_at TIMESTAMP)"
     )
@@ -113,6 +114,34 @@ def test_a_changed_war_definition_is_caught_whichever_way_it_moves() -> None:
             conn.execute(f"UPDATE {table} SET war = war * {factor}")
             failed = _failed(_run(conn, baseline=good)[1])
             assert ({f"{table}:war per game", f"{table}:same yardstick"} <= failed) == caught
+
+
+_SWAP = "UPDATE {} SET war = war + CASE WHEN rowid % 2 = 0 THEN .25 ELSE -.25 END"
+
+
+def test_war_moved_between_players_is_caught_when_the_total_holds() -> None:
+    """Half the league gains what the other half loses: every sum is unchanged (A5-15)."""
+    for table in q.WAR_PER_GAME:
+        conn = _db()
+        good = q.collect_metrics(conn, 2026)
+        conn.execute(_SWAP.format(table))
+        assert _failed(_run(conn, baseline=good)[1]) == {f"{table}:same games same war"}
+
+
+def test_small_corrections_and_new_games_are_not_a_changed_definition() -> None:
+    conn = _db()
+    good = q.collect_metrics(conn, 2026)
+    conn.execute("UPDATE bwar_batting SET war = war + .1 WHERE rowid % 10 = 0")
+    conn.execute("UPDATE bwar_pitching SET war = war + .3, g = g + 1 WHERE rowid % 2 = 0")
+    assert not {n for n in _failed(_run(conn, baseline=good)[1]) if "same games" in n}
+
+
+def test_a_definition_changed_over_the_winter_is_caught_on_last_season() -> None:
+    conn = _db()
+    conn.execute("INSERT INTO bwar_batting SELECT * REPLACE (2025 AS year_id) FROM bwar_batting")
+    good = {**q.collect_metrics(conn, 2025), "season": 2025}
+    conn.execute(_SWAP.format("bwar_batting"))
+    assert "bwar_batting:same games same war" in _failed(_run(conn, baseline=good)[1])
 
 
 def test_a_new_season_or_first_run_is_not_compared_to_nothing() -> None:
