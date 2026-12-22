@@ -9,6 +9,8 @@ Classes use only facts dated before the deal:
   season, so
   the player cannot reach six years by the end of the deal season. A season spent entirely on the
   injured list has no game and would be undercounted.
+* C: unknown because the records conflict: signings on the latest date before the deal disagree on
+  the last season, so neither is taken.
 * U: neither.
 
 Eventual free agency never defines a class. ``declared_fa_after`` exists only for diagnostics
@@ -40,14 +42,15 @@ def classify(
     signings: Signings,
     x_max_prior: int = X_MAX_PRIOR,
 ) -> str:
-    """E, X or U for one traded player on ``deal_date``."""
+    """E, X, C or U for one traded player on ``deal_date``."""
     prior = sum(1 for y in seasons.get(player_id, ()) if y < deal_date.year)
     if prior <= x_max_prior:
         return "X"
     before = sorted(s for s in signings.get(player_id, ()) if s[0] < deal_date)
-    if before and before[-1][1] == deal_date.year:
-        return "E"
-    return "U"
+    ends = {last for day, last in before if day == before[-1][0]}
+    if len(ends) > 1:
+        return "C"
+    return "E" if ends == {deal_date.year} else "U"
 
 
 def load_seasons(conn: duckdb.DuckDBPyConnection) -> dict[int, set[int]]:
@@ -88,7 +91,7 @@ def declared_fa_after(conn: duckdb.DuckDBPyConnection, player_id: int, deal_date
 def cohort_by_year(
     conn: duckdb.DuckDBPyConnection, years: range, months: tuple[int, ...] = (7,)
 ) -> dict[int, dict[str, Any]]:
-    """Per-year denominators and E/X/U counts for deduplicated MLB-to-MLB legs in ``months``."""
+    """Per-year denominators and E/X/C/U counts for deduplicated MLB-to-MLB legs in ``months``."""
     mlb = {r[0] for r in conn.execute("SELECT mlb_team_id FROM teams").fetchall()}
     seasons, signings = load_seasons(conn), load_signings(conn)
     events: dict[int, list[tuple[Any, ...]]] = defaultdict(list)
@@ -106,6 +109,7 @@ def cohort_by_year(
             "legs": 0,
             "E": 0,
             "X": 0,
+            "C": 0,
             "U": 0,
         }
         for y in years
