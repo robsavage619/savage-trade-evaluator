@@ -8,6 +8,9 @@ For each test year Y a model is fit only on legs whose label window was final on
 Jan 1 of Y (``first_season + h <= Y - 1``) and scored on sides whose first season is Y.
 It also reproduces the benchmark's leaky split (train through 2017 with labels that run
 to 2022) beside the matured split on the same 2018-2020 test sides.
+
+Trades from 2022 on are sealed and not scored. The run of 2026-12-16 did score 2022 and
+2023 at h=2, outside the registry; see docs/EXPERIMENT_PROTOCOL.md.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import numpy as np
 import pandas as pd
 
 from savage_trade_evaluator.modeling import structural, ti_eval, ti_forecast, ti_labels
+from savage_trade_evaluator.modeling.bench import TRADE_SEAL_FROM
 from savage_trade_evaluator.storage import db
 
 warnings.filterwarnings("ignore")
@@ -193,7 +197,7 @@ def main() -> None:
         "last_final_season": LAST_FINAL_SEASON,
         "folds": {},
     }
-    for h, years in ((2, range(2014, LAST_FINAL_SEASON - 2 + 1)), (5, range(2018, 2021))):
+    for h, years in ((2, range(2014, TRADE_SEAL_FROM)), (5, range(2018, 2021))):
         d = prepare(h)
         scored = []
         for y in years:

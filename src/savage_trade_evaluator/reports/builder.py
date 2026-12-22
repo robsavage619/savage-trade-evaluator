@@ -45,13 +45,27 @@ def build_findings_report(out_path: Path | None = None) -> Path:
     top5 = cast(
         pd.DataFrame,
         oq.nlargest(5, "total_dev_war")[
-            ["franchise", "full_name", "total_dev_war", "trade_delta", "quadrant"]
+            [
+                "franchise",
+                "full_name",
+                "total_dev_war",
+                "war_per_100_drafted",
+                "trade_delta",
+                "quadrant",
+            ]
         ],
     )
     bot5 = cast(
         pd.DataFrame,
         oq.nsmallest(5, "total_dev_war")[
-            ["franchise", "full_name", "total_dev_war", "trade_delta", "quadrant"]
+            [
+                "franchise",
+                "full_name",
+                "total_dev_war",
+                "war_per_100_drafted",
+                "trade_delta",
+                "quadrant",
+            ]
         ],
     )
 
@@ -74,6 +88,9 @@ def build_findings_report(out_path: Path | None = None) -> Path:
         bot5=bot5.to_dict(orient="records"),
         tex_row=tex_row,
         sell_summary=sell_summary.to_dict(orient="records"),
+        oq_high_pos=sorted(oq.loc[oq["quadrant"] == "HIGH-DEV / POS-TRADE", "franchise"]),
+        oq_best_trade=oq.nlargest(1, "trade_delta")["franchise"].iloc[0],
+        oq_best_rate=oq.nlargest(1, "war_per_100_drafted")["franchise"].iloc[0],
         oq_median_dev=float(cast(pd.Series, oq["total_dev_war"]).median()),
         oq_median_trade=float(cast(pd.Series, oq["trade_delta"]).median()),
         n_regimes=len(sell_summary),

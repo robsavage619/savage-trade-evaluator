@@ -89,37 +89,27 @@ def power() -> None:
     print(f"null SE {se:.4f} WAR; detectable at 80% power: {(z_a + z_b) * se:.4f} WAR")
 
 
-def score() -> None:
+def rows(split: str) -> pd.DataFrame:
+    """The registry's rows: movers and stayers of the open seasons, resampled by player."""
+    if split != "folds":
+        raise ValueError("q001 has no sealed look yet")
     df = load()
-    mover = df["mover"].to_numpy()
-    sha = registry.committed_sha(Path(__file__))
+    df["cluster"] = df["mlb_id"]
+    df["fold"] = [next(f"{lo}-{hi}" for lo, hi in BLOCKS if lo <= s <= hi) for s in df["season"]]
+    return df
+
+
+def gain(df: pd.DataFrame) -> float:
+    """The predicted direction is negative, so the effect is flipped."""
+    df = df.reset_index(drop=True)
+    return -effect(df, df["mover"].to_numpy())
+
+
+def score() -> None:
     with duckdb.connect(str(registry.REGISTRY_PATH)) as reg:
         registry.initialize(reg)
-        run_id = registry.open_run(reg, QUESTION_ID, "folds", sha)
-        try:
-            est = effect(df, mover)
-            se = bootstrap_se(df, mover, np.random.default_rng(SEED))
-            blocks = []
-            for lo, hi in BLOCKS:
-                part = df["season"].between(lo, hi).to_numpy()
-                blocks.append(effect(df[part].reset_index(drop=True), mover[part]))
-        except Exception as exc:
-            registry.close_run(reg, run_id, error=repr(exc))
-            raise
-        # Predicted direction is negative, so the registry is given the effect flipped.
-        passed = registry.close_run(
-            reg,
-            run_id,
-            gain=-est,
-            std_error=se,
-            folds_better=sum(b < 0 for b in blocks),
-            n=int(mover.sum()),
-        )
-    print(f"run {run_id}: effect {est:+.4f} WAR per mover-season, SE {se:.4f}")
-    print(f"  95% interval {est - 1.96 * se:+.4f} to {est + 1.96 * se:+.4f}")
-    for (lo, hi), b in zip(BLOCKS, blocks, strict=True):
-        print(f"  {lo}-{hi}: {b:+.4f}")
-    print(f"  passed the bar: {passed}")
+        run_id = registry.score(reg, QUESTION_ID, "folds", Path(__file__))
+        print(reg.execute("SELECT * FROM runs WHERE run_id = ?", [run_id]).df().T.to_string())
 
 
 if __name__ == "__main__":
