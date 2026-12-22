@@ -9,6 +9,9 @@ Jan 1 of Y (``first_season + h <= Y - 1``) and scored on sides whose first seaso
 It also reproduces the benchmark's leaky split (train through 2017 with labels that run
 to 2022) beside the matured split on the same 2018-2020 test sides.
 
+The 2018-2021 holdout is spent, so its years are never pooled with the open ones. Every
+block of results says which it is, and only the open years can support a choice.
+
 Trades from 2022 on are sealed and not scored. The run of 2026-12-16 did score 2022 and
 2023 at h=2, outside the registry; see docs/EXPERIMENT_PROTOCOL.md.
 """
@@ -31,6 +34,8 @@ from savage_trade_evaluator.storage import db
 warnings.filterwarnings("ignore")
 LAST_FINAL_SEASON = 2025
 N_DRAWS = 400
+SPENT_FROM = 2018  # the 2018-2021 holdout has been scored already
+SPENT = "2018-2021 holdout, already spent: reported, never confirming"
 OUT = Path(os.environ.get("TI_OUT", os.environ.get("TMPDIR", "/tmp")))
 
 
@@ -191,6 +196,25 @@ def by_slice(df: pd.DataFrame) -> dict[str, dict[str, object]]:
     return out
 
 
+def by_status(scored: pd.DataFrame) -> dict[str, dict[str, object]]:
+    """Results for the open test years and, apart from them, the spent holdout years."""
+    spent = scored["test_year"] >= SPENT_FROM
+    out: dict[str, dict[str, object]] = {}
+    for key, status, part in (
+        ("open", "open test years", scored[~spent]),
+        ("spent_holdout", SPENT, scored[spent]),
+    ):
+        if len(part):
+            out[key] = {
+                "status": status,
+                "test_years": sorted(part["test_year"].unique().tolist()),
+                "pooled": summarize(part),
+                "by_year": {int(y): summarize(g) for y, g in part.groupby("test_year")},
+                "by_slice": by_slice(part),
+            }
+    return out
+
+
 def main() -> None:
     results: dict[str, object] = {
         "snapshot": os.environ.get("STE_DUCKDB_PATH"),
@@ -212,12 +236,7 @@ def main() -> None:
                 sc["test_year"], sc["h"], sc["n_train_legs"] = y, h, len(tr)
                 scored.append(sc)
         allsc = pd.concat(scored, ignore_index=True)
-        results["folds"][f"h{h}"] = {
-            "test_years": sorted(allsc["test_year"].unique().tolist()),
-            "pooled": summarize(allsc),
-            "by_year": {int(y): summarize(g) for y, g in allsc.groupby("test_year")},
-            "by_slice": by_slice(allsc),
-        }
+        results["folds"][f"h{h}"] = by_status(allsc)
         allsc.to_pickle(OUT / f"scored_h{h}.pkl")
 
     # Leaky split (benchmark protocol) versus matured, on the same 2018-2020 test sides.
@@ -232,6 +251,7 @@ def main() -> None:
     ]
     sc_mat = fit_score(mat_tr, te, "war", 5, seed=1)
     results["leaky_vs_matured_2018_2020_h5"] = {
+        "status": SPENT,
         "train_legs_leaky": len(leaky_tr),
         "train_legs_matured_as_of_2018_01_01": len(mat_tr),
         "leaky_rights": summarize(sc_leaky),
@@ -244,8 +264,9 @@ def main() -> None:
             :6000
         ]
     )
-    for k, v in results["folds"].items():  # type: ignore[union-attr]
-        print(k, json.dumps(v["pooled"], default=float)[:3000])
+    for k, blocks in results["folds"].items():  # type: ignore[union-attr]
+        for v in blocks.values():
+            print(k, v["status"], json.dumps(v["pooled"], default=float)[:3000])
 
 
 if __name__ == "__main__":

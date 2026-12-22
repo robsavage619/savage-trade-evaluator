@@ -7,7 +7,10 @@ from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any
 
 import duckdb
+import numpy as np
+import pandas as pd
 import pytest
+from scipy.stats import t as student_t
 
 from savage_trade_evaluator.modeling import registry
 
@@ -180,6 +183,28 @@ def test_pass_needs_the_bonferroni_bar_and_three_folds(conn, script, tmp_path) -
     two = _run(conn, registry.score(conn, "q1", "folds", _commit(tmp_path, "two.py", text)))
     assert two["gain"] / two["std_error"] > 2.81
     assert two["folds_better"] == 2 and not two["passed"]
+
+
+def test_a_gain_carried_by_a_few_clusters_needs_far_more_evidence(monkeypatch) -> None:
+    """The error and cutoff assumed many clusters; at two, chance passed about 15% (A3-12)."""
+    monkeypatch.setattr(registry, "BOOTSTRAPS", 60)
+    bar, passes = registry.per_test_alpha(), {}
+    for tested, clusters in ((0, 2), (0, 8), (3, 60)):
+        hits = 0
+        for seed in range(100):
+            rng = np.random.default_rng([clusters, seed])
+            value = rng.normal(0, 1, clusters)
+            rows = pd.DataFrame({"cluster": np.arange(clusters), "d": value})
+
+            def gain(r: pd.DataFrame, k: int = tested) -> float:
+                own = r["cluster"] < k
+                return r["d"][own].mean() - r["d"][~own].mean() if k else r["d"].mean()
+
+            error, dof = registry._cluster_error(rows, gain)
+            assert 1 <= dof <= clusters - 1
+            hits += error > 0 and gain(rows) / error > student_t.isf(bar, dof)
+        passes[tested, clusters] = hits
+    assert max(passes.values()) <= 3, passes
 
 
 def test_underpowered_question_is_refused(conn: duckdb.DuckDBPyConnection) -> None:
