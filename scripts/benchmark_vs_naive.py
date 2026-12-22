@@ -6,7 +6,8 @@ model for that target, the structural two-part model (R-64); V3 is reported for
 comparison. Pass ``war_delta`` as the first argument to grade V3 on the old
 any-club T+2..T+5 target instead.
 
-Holdout period: 2018-2021. T+5 for 2021 trades is 2026, a partial season.
+Holdout period: 2018-2021, already spent: it reports how the models did and can confirm
+nothing or choose between them (docs/EXPERIMENT_PROTOCOL.md). T+5 for 2021 trades is 2026, a partial season.
 Train: 2010-2017 for every model, V3 included. V3 is refit here on the
 pre-holdout rows; the cached production fit trains through 2022 and has seen the
 holdout, so it must not be scored on it.
@@ -55,6 +56,7 @@ logger = logging.getLogger(__name__)
 
 HOLDOUT_START = 2018
 HOLDOUT_END = 2021
+HOLDOUT_STATUS = "used: reported, not confirming"
 # captured_war is the primary target (R-63); pass war_delta to grade the old one.
 OUTCOME = sys.argv[1] if len(sys.argv) > 1 else "captured_war"
 
@@ -241,7 +243,7 @@ def _write_validation(
                 "holdout": f"{HOLDOUT_START}-{HOLDOUT_END}",
                 # Scored once, then again after the log-loss classifier fix
                 # (docs/evaluation.md). Every run of this script is another look.
-                "holdout_status": "used: reported, not confirming",
+                "holdout_status": HOLDOUT_STATUS,
                 "n_sides": n_sides,
                 "mae": round(st["mae"], 3),
                 "mae_null": round(min(best_null, median_mae), 3),
@@ -315,6 +317,7 @@ def main() -> None:
     print()
     print("=" * 72)
     print(f"  D-51 BENCHMARK: V3 vs Naïve  ({OUTCOME}, holdout {HOLDOUT_START}–{HOLDOUT_END})")
+    print(f"  Holdout status: {HOLDOUT_STATUS}")
     print("=" * 72)
     print(f"  {'Model':<22} {'MAE':>6}  {'CRPS':>6}  {'Cov90':>6}  {'P(dir)':>6}  {'n':>5}")
     print(f"  {'-' * 65}")

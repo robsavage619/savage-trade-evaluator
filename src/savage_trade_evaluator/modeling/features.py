@@ -1,12 +1,14 @@
 """Team-season feature engineering for the context-aware model.
 
-Builds per-(team, season) features that the V2 model conditions on. Sources:
+Builds per-(team, season) features that the V2 model conditions on. Every feature of a
+season uses only seasons that ended before it, so a trade is never described by results it
+helped to make (``tests/test_features_no_lookahead.py``). Sources:
 
 * **Contention window proxy**: prior-season W-L and Pythagorean expectation
   (run differential / total runs squared). Derived from bWAR aggregates since
   we don't have standings ingested separately.
 * **Org-level dev-fit**: minor-league system performance — for V0 we proxy
-  with the team's same-season aggregated bWAR (positive = system producing).
+  with the team's prior-season aggregated bWAR (positive = system producing).
 * **Pitching vs hitting dev-fit decomposed**: separate aggregates for
   pitcher and batter sides of the team-season bWAR sum.
 
@@ -34,6 +36,10 @@ if TYPE_CHECKING:
     pass
 
 logger = logging.getLogger(__name__)
+
+# A trade's jump compares the season before it with the season after it, so it is known one
+# season after that: a 2018 trade first informs 2020.
+JUMP_KNOWN_AFTER = 2
 
 
 def compute_all() -> int:
@@ -103,8 +109,8 @@ def compute_all() -> int:
         # Construct prior-year features by shifting one season per team.
         team_season = team_season.sort_values(["bref_code", "season"]).reset_index(drop=True)
         team_season["prior_year_war"] = team_season.groupby("bref_code")["total_war"].shift(1)
-        team_season["org_dev_fit_hitting"] = team_season["bat_war"]
-        team_season["org_dev_fit_pitching"] = team_season["pit_war"]
+        team_season["org_dev_fit_hitting"] = team_season.groupby("bref_code")["bat_war"].shift(1)
+        team_season["org_dev_fit_pitching"] = team_season.groupby("bref_code")["pit_war"].shift(1)
 
         # Pull standings → join prior-year W-L by (team, season-1).
         standings_df = conn.execute(
@@ -169,7 +175,7 @@ def compute_all() -> int:
 
         # === MVP Machine Ch 9 thesis: per-team historical K-jump on acquired pitchers ===
         # For each (team t, season s), avg of (k_percent_t_plus_1 - k_percent_t_minus_1)
-        # for every pitcher this team acquired in seasons [s-3, s-1]. Proxies
+        # for pitchers this team acquired in its five trade seasons through s-2. Proxies
         # "this team's coaching staff systematically improves acquired pitchers."
         dev_history = conn.execute(
             """
@@ -232,8 +238,7 @@ def compute_all() -> int:
             dev_history["k_jump_recency_bias"] = (
                 dev_history["k_jump_3yr"] - dev_history["k_jump_flat_3yr"]
             )
-            # shift forward so feature is "what we knew BEFORE this season"
-            dev_history["season"] = dev_history["trade_season"] + 1
+            dev_history["season"] = dev_history["trade_season"] + JUMP_KNOWN_AFTER
             dev_history = dev_history[
                 ["bref_code", "season", "k_jump_3yr", "k_jump_recency_bias"]
             ].rename(
@@ -249,8 +254,8 @@ def compute_all() -> int:
 
         # === MVP Machine Ch 5 thesis: per-team historical xwOBA-jump on acquired hitters ===
         # Hitting-side analog. For each (team t, season s), avg of
-        # (xwoba_t_plus_1 - xwoba_t_minus_1) for every hitter this team acquired
-        # in seasons [s-3, s-1]. Proxies "this team's hitting coaching staff
+        # (xwoba_t_plus_1 - xwoba_t_minus_1) for hitters this team acquired in its
+        # five trade seasons through s-2. Proxies "this team's hitting coaching staff
         # systematically improves acquired hitters' quality-of-contact" — the
         # Latta / Hyers story for Turner / Betts.
         hit_history = conn.execute(
@@ -296,7 +301,7 @@ def compute_all() -> int:
             hit_history["xwoba_jump_3yr"] = hit_history.groupby("bref_code")[
                 "xwoba_jump_avg"
             ].transform(_ewma_xwoba_jump)
-            hit_history["season"] = hit_history["trade_season"] + 1
+            hit_history["season"] = hit_history["trade_season"] + JUMP_KNOWN_AFTER
             hit_history = hit_history[["bref_code", "season", "xwoba_jump_3yr"]].rename(
                 columns={"xwoba_jump_3yr": "org_hitter_xwoba_jump_3yr"}
             )
@@ -311,7 +316,7 @@ def compute_all() -> int:
         # signal moved with him; a team-aggregate diluted across staff turnover.
         #
         # Feature: for each (team t, season s), find the hitting coach (COAT)
-        # in place at season s-1, then compute that coach's trailing-3yr mean
+        # in place at season s, then compute that coach's trailing-3yr mean
         # of (xwoba_t_plus_1 - xwoba_t_minus_1) for hitters acquired during their
         # tenure ANYWHERE (across teams they've coached).
         coach_assignments = conn.execute(
@@ -354,8 +359,7 @@ def compute_all() -> int:
                 .mean()
                 .reset_index(level=0, drop=True)
             )
-            # shift forward — feature represents pre-trade-year knowledge
-            coach_season["season"] = coach_season["trade_season"] + 1
+            coach_season["season"] = coach_season["trade_season"] + JUMP_KNOWN_AFTER
             coach_record = coach_season[["coach_name", "season", "coach_xwoba_jump_3yr"]]
 
             # join coach assignments (which team a coach was at in season s) to
@@ -425,8 +429,10 @@ def compute_all() -> int:
         else:
             team_season["origin_sunk_cost_pressure"] = None
 
-        # Join Retrosheet leverage + platoon features (2015-2024 coverage only).
+        # Join the prior season's Retrosheet leverage + platoon features (2015-2024 coverage).
         if _lev_df is not None and _plat_df is not None:
+            _lev_df = _lev_df.assign(season=_lev_df["season"] + 1)
+            _plat_df = _plat_df.assign(season=_plat_df["season"] + 1)
             team_season = team_season.merge(
                 _lev_df[
                     [
