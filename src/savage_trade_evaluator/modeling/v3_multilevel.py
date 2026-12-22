@@ -75,7 +75,9 @@ def fit_v3_multilevel(
 
     means = train[list(feature_cols)].mean()
     # A column that never varied in training has no learned effect: dividing by inf drops it.
-    stds = train[list(feature_cols)].std().where(lambda s: s > 1e-12, np.inf)
+    spread = train[list(feature_cols)].std()
+    spread = spread.where(spread > 1e-12, 0.0)
+    stds = spread.replace(0, np.inf)
     x = ((train[list(feature_cols)] - means) / stds).to_numpy(dtype=float)
     y = train[outcome].to_numpy(dtype=float)
     y_mean = float(y.mean())
@@ -109,6 +111,8 @@ def fit_v3_multilevel(
         feature_cols=feature_cols,
         feature_means=means,
         feature_stds=stds,
+        feature_clip_lo=means - 5.0 * spread,
+        feature_clip_hi=means + 5.0 * spread,
         y_mean=y_mean,
         y_std=y_std,
     )

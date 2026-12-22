@@ -1330,6 +1330,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     -- name-norm only when chadwick lacks a fangraphs_id for that player.
     -- Average over MATCHED rows only (no COALESCE to 0) so the model can
     -- distinguish "no prospects received" from "prospects with unknown FV."
+    -- The board is last season's: this season's may have come out after the trade (A3-10).
     WITH name_norm AS (
         SELECT mlb_player_id,
                regexp_replace(lower(trim(player_name)), '[^a-z0-9 ]', '', 'g')
@@ -1352,7 +1353,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
             AND cr.fangraphs_id  IS NOT NULL
         JOIN prospect_rankings pr
             ON pr.fangraphs_player_id = cr.fangraphs_id
-            AND pr.rank_year          = tpu.trade_season
+            AND pr.rank_year          = tpu.trade_season - 1
         WHERE tpu.to_team_bref IS NOT NULL
 
         UNION ALL
@@ -1366,7 +1367,7 @@ VIEW_STATEMENTS: tuple[str, ...] = (
             'name_norm'          AS match_method
         FROM trade_player_unified tpu
         JOIN prospect_rankings pr
-            ON pr.rank_year       = tpu.trade_season
+            ON pr.rank_year       = tpu.trade_season - 1
             AND pr.player_name_norm
                 = regexp_replace(lower(trim(tpu.player_name)), '[^a-z0-9 ]', '', 'g')
         LEFT JOIN chadwick_register cr

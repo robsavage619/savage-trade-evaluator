@@ -3,7 +3,7 @@
 The production fit trains on all available data up to TRAIN_END_SEASON (the last
 season whose outcomes are not sealed). It is cached to ``data/model_cache/`` as ArviZ
 NetCDF (trace) + JSON sidecar (feature normalization stats). Cache is invalidated when
-MODEL_VERSION, SCHEMA_VERSION or TRAIN_END_SEASON changes.
+MODEL_VERSION, SCHEMA_VERSION, TRAIN_END_SEASON or the feature list changes.
 
 Usage::
 
@@ -40,8 +40,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# Bump when model architecture or feature set changes — invalidates cached fits.
-MODEL_VERSION = "v3.2"
+# Bump when the model, its feature list or what a feature means changes — invalidates cached fits.
+MODEL_VERSION = "v3.3"
 
 # Later trades are forecast only: their outcomes are sealed.
 TRAIN_END_SEASON = LAST_OPEN_SEASON
@@ -68,11 +68,16 @@ def _cache_valid(outcome: str) -> bool:
     try:
         with meta.open() as f:
             m = json.load(f)
-        return (
-            m.get("model_version") == MODEL_VERSION
-            and m.get("schema_version") == SCHEMA_VERSION
-            and m.get("train_end_season") == TRAIN_END_SEASON
-        )
+        wanted = {
+            "model_version": MODEL_VERSION,
+            "schema_version": SCHEMA_VERSION,
+            "train_end_season": TRAIN_END_SEASON,
+            "feature_cols": list(V3_OUTCOME_FEATURES[outcome]),
+        }
+        stale = [k for k, v in wanted.items() if m.get(k) != v]
+        if stale:
+            logger.warning("refusing cached fit %s: %s changed", meta.name, ", ".join(stale))
+        return not stale
     except (json.JSONDecodeError, OSError):
         return False
 

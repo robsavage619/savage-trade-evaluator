@@ -97,6 +97,7 @@ def test_a_cached_fit_trained_on_a_sealed_season_is_not_reused(
     meta = {
         "model_version": production_fit.MODEL_VERSION,
         "schema_version": production_fit.SCHEMA_VERSION,
+        "feature_cols": list(v3.V3_OUTCOME_FEATURES["war_delta"]),
     }
     for end, usable in ((2022, False), (2021, True)):
         path = production_fit._meta_path("war_delta")

@@ -169,36 +169,18 @@ V3_OUTCOME_FEATURES: dict[str, tuple[str, ...]] = {
     # xwoba_delta EXPLORATORY-1FOLD: pitcher deployment + tech context (R-53/R-55/R-57)
     "xwoba_delta": (
         *ACQUIRED_PLAYER_FEATURES,
-        "receiver_tech_adoption_lead_years",
         "receiver_platoon_woba_diff",
     ),
     # kpct_delta EXPLORATORY-1FOLD: pitcher-specific features only (R-57)
-    "kpct_delta": (
-        *ACQUIRED_PLAYER_FEATURES,
-        "receiver_alumni_network_score",
-        "receiver_tech_adoption_lead_years",
-    ),
+    "kpct_delta": (*ACQUIRED_PLAYER_FEATURES,),
     # FG alternate outcomes — exploratory, wire for metric-agnostic claim
     "wrc_delta": (
         *ACQUIRED_PLAYER_FEATURES,
-        "receiver_tech_adoption_lead_years",
         "receiver_platoon_woba_diff",
     ),
-    "fip_delta": (
-        *ACQUIRED_PLAYER_FEATURES,
-        "receiver_alumni_network_score",
-        "receiver_tech_adoption_lead_years",
-    ),
-    "xfip_delta": (
-        *ACQUIRED_PLAYER_FEATURES,
-        "receiver_alumni_network_score",
-        "receiver_tech_adoption_lead_years",
-    ),
-    "siera_delta": (
-        *ACQUIRED_PLAYER_FEATURES,
-        "receiver_alumni_network_score",
-        "receiver_tech_adoption_lead_years",
-    ),
+    "fip_delta": (*ACQUIRED_PLAYER_FEATURES,),
+    "xfip_delta": (*ACQUIRED_PLAYER_FEATURES,),
+    "siera_delta": (*ACQUIRED_PLAYER_FEATURES,),
 }
 
 

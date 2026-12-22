@@ -106,6 +106,13 @@ def test_a_season_is_described_only_by_seasons_that_ended_before_it(
 def test_models_leave_out_hindsight_and_the_repeated_total(model_columns: tuple[str, ...]) -> None:
     # Clubs scored after seeing how their trades turned out, 2022 on included.
     assert "receiver_acquired_from_dev_cluster_score" not in model_columns
+    # Grades of 2026, and clubs named in books of 2015-2020, put on earlier trades.
+    assert not {
+        "receiver_acquired_consensus_fv",
+        "receiver_acquired_fv_divergence",
+        "receiver_tech_adoption_lead_years",
+        "receiver_alumni_network_score",
+    } & set(model_columns)
     # Exactly the two dev-fit columns added together, so none of the three could be read.
     assert "receiver_prior_year_war" not in model_columns
 
