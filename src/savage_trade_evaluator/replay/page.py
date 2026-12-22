@@ -114,16 +114,15 @@ def _section_staff(rec: dict[str, Any]) -> list[str]:
     ]
     nxt = st["next_starters_by_pre_cutoff_starts"]
     skipped = [
-        c["name"] + (" (activation date implausible)" if c.get("il_flag_unreliable") else "")
+        f"{c['name']} ({c['roster_state'].replace('_', ' ')} since {c['roster_state_since']})"
         for c in nxt
-        if c["il_open_on_cutoff"]
+        if c["roster_state"] != "available"
     ]
     if it:
         out.append(
             f"- **Internal replacement:** {it['name']} ({it['starts_before_cutoff']} starts, "
             f"forecast {it['ra9_forecast']:.2f}), the next pitcher by pre-cutoff starts with no "
-            f"open injured-list stint. Skipped for an open stint: {', '.join(skipped) or 'none'} "
-            "(injured-list table is noisy, unverified)."
+            f"open injured-list stint. Skipped: {', '.join(skipped) or 'none'}."
         )
         if _placeholder(it):
             close = abs(bn["ra9_forecast"] - lg_ra9) < 0.1

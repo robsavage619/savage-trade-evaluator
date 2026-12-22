@@ -22,7 +22,7 @@ from savage_trade_evaluator.replay import staff
 from savage_trade_evaluator.replay.cases import Case
 from savage_trade_evaluator.rules import cbt, rights, timeline, transactions
 from savage_trade_evaluator.rules import economics as econ
-from savage_trade_evaluator.storage import trade_ledger
+from savage_trade_evaluator.storage import roster_status, trade_ledger
 
 if TYPE_CHECKING:
     import duckdb
@@ -108,7 +108,7 @@ def staff_block(
     sched = D.schedule(conn, case.buyer.bref, season, case.deal_date)
     starts, dropped = D.buyer_starters(conn, case.buyer.bref, season, case.deal_date)
     starts = starts[starts["starts"] >= 1].reset_index(drop=True)
-    il, il_unreliable = D.on_il(conn, [int(x) for x in starts["mlb_id"]], case.deal_date)
+    lists = roster_status.roster_status(conn, [int(x) for x in starts["mlb_id"]], case.deal_date)
 
     def row(r: pd.Series) -> dict[str, Any]:
         ra9, w_ip = D.regressed_ra9(hist, int(r["mlb_id"]), season, k, lg_ra9)
@@ -120,8 +120,8 @@ def staff_block(
             "bf_as_starter": int(r["bf_as_starter"]),
             "ra9_forecast": round(ra9, 3),
             "weighted_prior_ip": round(w_ip, 1),
-            "il_open_on_cutoff": int(r["mlb_id"]) in il,
-            "il_flag_unreliable": int(r["mlb_id"]) in il_unreliable,
+            "roster_state": lists[int(r["mlb_id"])].state,
+            "roster_state_since": _j(lists[int(r["mlb_id"])].since),
             **{kk: (None if v is None else round(v, 3)) for kk, v in wl.items()},
         }
 
@@ -129,7 +129,7 @@ def staff_block(
     regulars = rows[:5]
     bottleneck = max(regulars, key=lambda x: (x["ra9_forecast"], -x["starts_before_cutoff"]))
     candidates = rows[5:]
-    internal = next((c for c in candidates if not c["il_open_on_cutoff"]), None)
+    internal = next((c for c in candidates if c["roster_state"] == "available"), None)
     return {
         "season": season,
         "record_before_cutoff": {"w": sched.wins, "l": sched.losses, "played": sched.played},
@@ -142,10 +142,6 @@ def staff_block(
         "bottleneck": bottleneck,
         "next_starters_by_pre_cutoff_starts": candidates[:4],
         "internal_replacement": internal,
-        "unverified_il_flag_note": (
-            "il_stints is positionally matched and noisy (worker C L10); a stint whose "
-            "activation is more than a year after placement counts as open and is flagged"
-        ),
         "dropped": dropped,
     }
 
@@ -213,7 +209,7 @@ def allocation_block(
     }
     no_il_internal = None
     cands = st["next_starters_by_pre_cutoff_starts"]
-    if cands and cands[0]["il_open_on_cutoff"]:
+    if cands and cands[0]["roster_state"] != "available":
         alt = _arm(cands[0], starts_left, lg_ips, "mid")
         no_il_internal = staff.allocate_slot(sched_ip, [bn_arm, alt], tgt_arm("mid"), fallback_ra9)
     return {

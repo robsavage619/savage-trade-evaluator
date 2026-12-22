@@ -128,17 +128,6 @@ def test_perez_prior_offer_leaves_seller_no_pick_and_control_ends_2024() -> None
     assert r["ten_and_five"]["status"] == "not_applicable"  # joined Pittsburgh in 2024
 
 
-def test_injured_list_long_stint_counts_as_open_but_flagged() -> None:
-    rows = [
-        (1, "2018-04-15", "2021-05-29"),  # real season-ending stint, implausible activation
-        (2, "2018-05-01", "2018-06-01"),  # closed before the cutoff
-        (3, "2018-07-01", None),  # open
-        (4, "2018-06-01", "2018-04-30"),  # activation before placement: unusable
-    ]
-    open_, unreliable = D.open_il(rows, "2018-07-25")
-    assert open_ == {1, 3} and unreliable == {1}
-
-
 def test_arbitration_control_is_counted_not_zero() -> None:
 
     seasons = run.control_seasons(ANDRIESE, control_through=2021)

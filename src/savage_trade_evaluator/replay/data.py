@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from datetime import date
 from typing import TYPE_CHECKING
 
 import numpy as np
@@ -227,50 +226,6 @@ def buyer_starters(
         .reset_index(drop=True)
     )
     return out, {"ambiguous_appearances_dropped": amb}
-
-
-IL_PLAUSIBLE_DAYS = 365
-
-
-def open_il(rows: list[tuple[int, str, str | None]], cutoff: str) -> tuple[set[int], set[int]]:
-    """Stints open on the cutoff morning from (player, placement, activation) rows.
-
-    A stint with activation more than a year after placement still counts as open (a season-ending
-    injury looks like that), but its player is also returned as unreliable because the table is
-    positionally matched. A row whose activation precedes its placement carries no information.
-
-    Returns:
-        (players with an open stint, the subset whose open stint has an implausible activation).
-    """
-    opened: set[int] = set()
-    plausible: set[int] = set()
-    for pid, placed, activated in rows:
-        if placed >= cutoff or (activated is not None and activated < placed):
-            continue
-        if activated is None or activated >= cutoff:
-            opened.add(int(pid))
-            span = (
-                0
-                if activated is None
-                else (date.fromisoformat(activated) - date.fromisoformat(placed)).days
-            )
-            if span <= IL_PLAUSIBLE_DAYS:
-                plausible.add(int(pid))
-    return opened, opened - plausible
-
-
-def on_il(
-    conn: duckdb.DuckDBPyConnection, ids: list[int], cutoff: str
-) -> tuple[set[int], set[int]]:
-    """Players with an injured-list stint open on the cutoff morning, and the unreliable subset."""
-    if not ids:
-        return set(), set()
-    q = ",".join(str(int(i)) for i in ids)
-    rows = conn.execute(
-        f"""SELECT player_id, CAST(placement_date AS VARCHAR), CAST(activation_date AS VARCHAR)
-            FROM il_stints WHERE player_id IN ({q}) AND season = {int(cutoff[:4])}"""
-    ).fetchall()
-    return open_il([(int(a), b, c) for a, b, c in rows], cutoff)
 
 
 def league_calendar(conn: duckdb.DuckDBPyConnection, season: int) -> tuple[str, str]:
