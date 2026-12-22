@@ -22,6 +22,12 @@ if TYPE_CHECKING:
 
 REGRESSION_FLOOR = 0.9  # a current-season table may not shrink below this share of last good
 WAR_FLOOR = 0.99  # WAR only accumulates; allow rounding and small corrections
+# Baseball Reference shares out a fixed amount of WAR for every game played, so the league total
+# per game is a property of the definition, not of the season: 1990 to 2013 and 2026 all fall in
+# .241 to .244 for hitters and .169 for pitchers.
+WAR_PER_GAME = {"bwar_batting": 0.2425, "bwar_pitching": 0.169}
+WAR_RATE_TOLERANCE = 0.10
+MIN_DECIDED_GAMES = 300  # before this, a source one day behind the standings looks like a change
 MAX_GAMES = 162
 MIN_ROSTER = 25
 TRANSACTION_MAX_AGE_DAYS = 7
@@ -160,6 +166,24 @@ def check_domain(conn: duckdb.DuckDBPyConnection, season: int, today: date) -> l
         Gate("standings:possible records", "fail", impossible == 0, f"{impossible} impossible rows")
     )
 
+    decided = conn.execute(
+        "SELECT COALESCE(SUM(wins), 0) FROM standings WHERE season = ?", [season]
+    ).fetchone()[0]
+    for table, usual in WAR_PER_GAME.items():
+        total = conn.execute(
+            f"SELECT COALESCE(SUM(war), 0) FROM {table} WHERE year_id = ?", [season]
+        ).fetchone()[0]
+        rate = float(total) / decided if decided else 0.0
+        gates.append(
+            Gate(
+                f"{table}:war per game",
+                "fail",
+                decided < MIN_DECIDED_GAMES or abs(rate / usual - 1) <= WAR_RATE_TOLERANCE,
+                f"{rate:.3f} WAR a game, usually {usual:.3f}; a shift means the source changed"
+                " its definition or its replacement level",
+            )
+        )
+
     short = conn.execute(
         "SELECT team_bref, COUNT(*) n FROM team_rosters WHERE season = ? AND ingested_at >= ? "
         "GROUP BY 1 HAVING COUNT(*) < ?",
@@ -196,6 +220,10 @@ def collect_metrics(conn: duckdb.DuckDBPyConnection, season: int) -> dict[str, A
         [season],
     ).fetchone()
     metrics["bwar_batting_war"] = float(war)
+    for table in WAR_PER_GAME:
+        metrics[f"war_rate:{table}"] = conn.execute(
+            f"SELECT SUM(war) / NULLIF(SUM(g), 0) FROM {table} WHERE year_id = ?", [season]
+        ).fetchone()[0]
     metrics["bwar_batting_max_g"] = int(games)
     metrics["standings_wins"] = int(
         conn.execute(
@@ -222,6 +250,19 @@ def check_regression(metrics: dict[str, Any], baseline: dict[str, Any] | None) -
                 "fail",
                 value >= REGRESSION_FLOOR * before,
                 f"{value} rows vs {before}",
+            )
+        )
+    for table in WAR_PER_GAME:
+        now, before = metrics.get(f"war_rate:{table}"), baseline.get(f"war_rate:{table}")
+        if now is None or not before:
+            continue
+        gates.append(
+            Gate(
+                f"{table}:same yardstick",
+                "fail",
+                abs(now / before - 1) <= WAR_RATE_TOLERANCE,
+                f"{now:.4f} WAR per player-game vs {before:.4f}; more games add WAR but do not"
+                " move this",
             )
         )
     gates.append(
