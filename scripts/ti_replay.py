@@ -179,6 +179,7 @@ def main() -> None:
                     },
                 )
             hist, fit, sal = by_season[season]
+            validity = run.validity_block(conn, case)
             ctx = pricing_context(mod, case, snap, legs, descs, conn)
             led = run.ledger_block(case, LEDGER, snap)
             st = run.staff_block(conn, case, hist, fit)
@@ -201,6 +202,7 @@ def main() -> None:
                 "snapshot_id": snap,
                 "cutoff": f"{case.deal_date} morning",
                 "seed": run.SEED,
+                "validity": validity,
                 "ledger": led,
                 "staff": st,
                 "target_rate": tgt,

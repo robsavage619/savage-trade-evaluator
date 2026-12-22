@@ -20,7 +20,7 @@ from savage_trade_evaluator.modeling import ti_price
 from savage_trade_evaluator.replay import data as D  # noqa: N812
 from savage_trade_evaluator.replay import staff
 from savage_trade_evaluator.replay.cases import Case
-from savage_trade_evaluator.rules import cbt, rights, timeline, transactions
+from savage_trade_evaluator.rules import cbt, rights, timeline, trade_validity, transactions
 from savage_trade_evaluator.rules import economics as econ
 from savage_trade_evaluator.storage import roster_status, trade_ledger
 
@@ -93,6 +93,29 @@ def ledger_block(case: Case, ledger_dir: Path, snapshot_id: str) -> dict[str, An
         ],
         "club_ids_match_case": sorted(ev["clubs"])
         == sorted([case.buyer.mlb_id, case.seller.mlb_id]),
+    }
+
+
+def validity_block(conn: duckdb.DuckDBPyConnection, case: Case) -> dict[str, Any]:
+    """The shared trade check on both directions of the deal, before anything is valued.
+
+    Raises:
+        InvalidTradeError: If the record contradicts either direction.
+    """
+    when = date.fromisoformat(case.deal_date)
+    buyer, seller = case.buyer.bref, case.seller.bref
+    sides = [(buyer, seller, [case.player_id]), (seller, buyer, list(case.surrendered_ids))]
+    checks = [
+        trade_validity.check_trade(conn, receiver=r, sender=s, player_ids=ids, when=when)
+        for r, s, ids in sides
+        if ids
+    ]
+    if refused := tuple(x for c in checks for x in c.refusals):
+        raise trade_validity.InvalidTradeError(refused)
+    return {
+        "status": "unverified" if any(c.assumptions for c in checks) else "valid",
+        "assumptions": [x for c in checks for x in c.assumptions],
+        "control": {p: asdict(e) for c in checks for p, e in c.control.items()},
     }
 
 

@@ -33,6 +33,8 @@ from savage_trade_evaluator.modeling.v2.outcomes import build_captured_war
 from savage_trade_evaluator.storage import db
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     import duckdb
 
 logger = logging.getLogger(__name__)
@@ -44,6 +46,9 @@ FEATURES: tuple[str, ...] = ("held_ctrl_war", "held_post_war", "n_legs", "n_no_m
 # Production fit trains on trades whose T+5 season is complete in bWAR.
 TRAIN_START_SEASON = 2010
 TRAIN_END_SEASON = 2020
+WINDOW_SEASONS = 5  # full seasons after the trade season in the target window
+RATE_SEASONS = 3  # completed seasons behind the 3-2-1 rate
+MIN_SEASON_SHARE = 0.75  # a season under this share of the median player count is not loaded whole
 SEASON_DAYS = 183.0
 FULL_SEASON_GAMES = 162
 
@@ -97,7 +102,9 @@ def player_features(legs: pd.DataFrame, conn: duckdb.DuckDBPyConnection) -> pd.D
     """Per-player structural features from raw bWAR seasons and the trade date.
 
     Args:
-        legs: One row per acquired player with ``mlb_player_id`` and ``date``.
+        legs: One row per acquired player with ``mlb_player_id`` and ``date``. An optional
+            ``control_through`` column gives the last season of control: value then stops
+            there, all of it under control, instead of running on past an assumed sixth season.
         conn: Open DuckDB connection.
 
     Returns:
@@ -121,6 +128,15 @@ def player_features(legs: pd.DataFrame, conn: duckdb.DuckDBPyConnection) -> pd.D
     season_end = pd.to_datetime(when.dt.year.astype(str) + "-10-01")
     left = np.clip((season_end - when).dt.days.to_numpy() / SEASON_DAYS, 0.0, 1.0)
     held_ctrl, held_post = held_seasons(month, left, out["n_prior_seasons"].to_numpy())
+    if "control_through" in out:
+        through = out["control_through"].to_numpy(dtype=float)
+        beyond = through - when.dt.year.to_numpy()
+        first = np.where(month <= 3, 1.0, np.where(month >= 11, 0.0, left))
+        stated = np.isfinite(through)
+        held_ctrl = np.where(
+            stated, np.where(beyond >= 0, first, 0.0) + np.clip(beyond, 0, 5), held_ctrl
+        )
+        held_post = np.where(stated, 0.0, held_post)
     rate = (3 * out["w1"] + 2 * out["w2"] + out["w3"]).to_numpy() / 6.0
     out["held_ctrl_war"] = rate * held_ctrl
     out["held_post_war"] = rate * held_post
@@ -149,8 +165,50 @@ def side_features(start_season: int = TRAIN_START_SEASON, end_season: int = 2024
     return feats.groupby(KEYS, as_index=False)[_SIDE_COLS].sum()
 
 
+def require_history(conn: duckdb.DuckDBPyConnection, player_mlb_ids: list[int]) -> None:
+    """Refuse ids no source knows, and players with a debut on record but no bWAR season.
+
+    A player with no debut is a real case (``n_no_mlb``); a debuted one with no season means the
+    store is missing him, and he would otherwise be priced as a minor leaguer.
+    """
+    rows = conn.execute(
+        """SELECT i.id, d.debut, (SELECT COUNT(*) FROM bwar_player_seasons WHERE mlb_id = i.id),
+             d.debut IS NOT NULL OR d.known
+             OR EXISTS (SELECT 1 FROM transactions
+                        WHERE player_id = i.id AND player_name IS NOT NULL)
+           FROM (SELECT unnest(?::BIGINT[]) AS id) i
+           LEFT JOIN (SELECT mlb_player_id, any_value(mlb_debut_date) AS debut, TRUE AS known
+                      FROM mlb_people GROUP BY 1) d ON d.mlb_player_id = i.id""",
+        [player_mlb_ids],
+    ).fetchall()
+    for pid, debut, seasons, known in rows:
+        if not seasons and not known:
+            raise ValueError(f"no player has id {pid}")
+        if not seasons and debut is not None:
+            raise ValueError(f"player {pid} debuted {debut} but has no bWAR season in the store")
+
+
+def require_whole_seasons(conn: duckdb.DuckDBPyConnection, first: int, last: int) -> None:
+    """Refuse to fit when a bWAR season in ``first``..``last`` is missing or partly loaded."""
+    for table in ("bwar_batting", "bwar_pitching"):
+        n = dict(
+            conn.execute(
+                f"SELECT year_id, COUNT(DISTINCT mlb_id) FROM {table} "
+                "WHERE year_id BETWEEN ? AND ? GROUP BY 1",
+                [first, last],
+            ).fetchall()
+        )
+        counts = [n.get(y, 0) for y in range(first, last + 1)]
+        floor = MIN_SEASON_SHARE * float(np.median(counts))
+        short = [y for y, c in zip(range(first, last + 1), counts, strict=True) if c <= floor]
+        if short:
+            raise ValueError(f"{table} is not loaded whole for {short}: {n}")
+
+
 def hypothetical_legs(
-    player_mlb_ids: list[int], trade_date: date
+    player_mlb_ids: list[int],
+    trade_date: date,
+    control_through: Mapping[int, int] | None = None,
 ) -> tuple[pd.DataFrame, str, date]:
     """Per-player structural features for players acquired on a date.
 
@@ -161,12 +219,14 @@ def hypothetical_legs(
     Args:
         player_mlb_ids: MLBAM ids of the players being acquired.
         trade_date: Date of the hypothetical trade.
+        control_through: Last season of control per player, where known.
 
     Returns:
         (one row per player, note describing any date adjustment, date used).
     """
     note = ""
     with db.connect(read_only=True) as conn:
+        require_history(conn, player_mlb_ids)
         latest, games = conn.execute(
             "SELECT year_id, MAX(g) FROM bwar_batting "
             "WHERE year_id = (SELECT MAX(year_id) FROM bwar_batting) GROUP BY 1"
@@ -182,21 +242,28 @@ def hypothetical_legs(
                 f"priced as an in-season trade on {trade_date.isoformat()}"
             )
         legs = pd.DataFrame({"mlb_player_id": player_mlb_ids, "date": pd.Timestamp(trade_date)})
+        if control_through:
+            legs["control_through"] = [control_through.get(p, np.nan) for p in player_mlb_ids]
         feats = player_features(legs, conn)
     return feats, note, trade_date
 
 
-def hypothetical_features(player_mlb_ids: list[int], trade_date: date) -> tuple[pd.DataFrame, str]:
+def hypothetical_features(
+    player_mlb_ids: list[int],
+    trade_date: date,
+    control_through: Mapping[int, int] | None = None,
+) -> tuple[pd.DataFrame, str]:
     """One-row structural features for a package of players traded on a date.
 
     Args:
         player_mlb_ids: MLBAM ids of the players being acquired.
         trade_date: Date of the hypothetical trade.
+        control_through: Last season of control per player, where known.
 
     Returns:
         (one-row DataFrame with ``FEATURES``, note describing any date adjustment).
     """
-    feats, note, _ = hypothetical_legs(player_mlb_ids, trade_date)
+    feats, note, _ = hypothetical_legs(player_mlb_ids, trade_date, control_through)
     return feats[_SIDE_COLS].sum().to_frame().T, note
 
 
@@ -298,6 +365,10 @@ def predict(
 @lru_cache(maxsize=1)
 def production_fit() -> StructuralFit:
     """Production fit on every trade side with a fully realized T..T+5 window."""
+    with db.connect(read_only=True) as conn:
+        require_whole_seasons(
+            conn, TRAIN_START_SEASON - RATE_SEASONS, TRAIN_END_SEASON + WINDOW_SEASONS
+        )
     sides = build_captured_war(TRAIN_START_SEASON, TRAIN_END_SEASON).merge(
         side_features(TRAIN_START_SEASON, TRAIN_END_SEASON), on=KEYS, how="inner"
     )
@@ -391,21 +462,35 @@ def difference_atoms(
     return values, weights
 
 
-def score_players(player_mlb_ids: list[int], trade_date: date) -> dict[str, Any]:
+def score_players(
+    player_mlb_ids: list[int],
+    trade_date: date,
+    control_through: Mapping[int, int] | None = None,
+) -> dict[str, Any]:
     """Captured-WAR forecast for a package of players acquired on a date.
 
     Args:
         player_mlb_ids: MLBAM ids of the players being acquired.
         trade_date: Date of the hypothetical trade.
+        control_through: Last season of control per player. Without it a player is assumed to
+            stay through the window at the rate the training sides did.
 
     Returns:
         Dict with mean, median, p5, p95, p_positive (all from the analytic atom
         summary the browser also uses), the structural ``features`` used, and a
         ``note`` if the date was adjusted.
     """
-    feats, note = hypothetical_features(player_mlb_ids, trade_date)
+    feats, note = hypothetical_features(player_mlb_ids, trade_date, control_through)
     features = {c: float(feats[c].iloc[0]) for c in FEATURES}
     atoms = side_atoms(export_params(production_fit()), features)
+    last_label = TRAIN_END_SEASON + WINDOW_SEASONS
+    if trade_date <= date(last_label, 10, 1):
+        kind = "in-sample" if trade_date.year <= TRAIN_END_SEASON else "not a dated forecast"
+        seen = (
+            f"{kind}: the fit learned from {TRAIN_START_SEASON} to {TRAIN_END_SEASON} trades and "
+            f"their results through {last_label}, after this trade date"
+        )
+        note = f"{note}; {seen}" if note else seen
     return {
         **summarize_atoms(*atoms),
         "features": features,
