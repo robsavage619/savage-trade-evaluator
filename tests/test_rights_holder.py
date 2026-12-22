@@ -7,7 +7,12 @@ from datetime import date
 import duckdb
 import pytest
 
-from savage_trade_evaluator.storage.rights_holder import NO_EVIDENCE, PLACEHOLDER, holders
+from savage_trade_evaluator.storage.rights_holder import (
+    NO_EVIDENCE,
+    PLACEHOLDER,
+    holders,
+    last_season_club,
+)
 
 SDP, NYY, SEA, EL_PASO = 135, 147, 136, 4904
 DEAL = date(2013, 7, 30)
@@ -53,10 +58,46 @@ def test_the_deal_itself_is_not_evidence_of_who_held_him(conn: duckdb.DuckDBPyCo
     assert who(conn, date(2013, 7, 31)) == ("held", NYY)
 
 
-def test_a_backdated_effective_date_governs(conn: duckdb.DuckDBPyConnection) -> None:
+def test_a_traded_player_has_left_before_his_reporting_day(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
     move(conn, 1, "2012-01-05", "SFA", None, SDP)
-    move(conn, 2, "2013-07-20", "TR", SDP, NYY, effective="2013-08-05")
-    assert who(conn) == ("held", SDP)
+    move(conn, 2, "2013-07-20", "TR", SDP, NYY, effective="2014-03-19")
+    assert who(conn, date(2013, 7, 20)) == ("held", SDP)
+    assert who(conn) == ("held", NYY)
+    assert who(conn, date(2013, 11, 20)) == ("held", NYY)
+
+
+def test_a_late_recall_does_not_undo_a_later_trade(conn: duckdb.DuckDBPyConnection) -> None:
+    move(conn, 1, "2013-06-21", "CU", None, SDP, effective="2013-07-28")
+    move(conn, 2, "2013-07-20", "TR", SDP, NYY)
+    assert who(conn) == ("held", NYY)
+
+
+def test_last_season_club_fills_only_what_the_feed_cannot_say(
+    conn: duckdb.DuckDBPyConnection,
+) -> None:
+    conn.execute("CREATE TABLE team_aliases AS SELECT 'FLA' AS bref_code, 146 AS mlb_team_id")
+    conn.execute("ALTER TABLE teams ADD COLUMN bref_code VARCHAR")
+    conn.execute(
+        "UPDATE teams SET bref_code = CASE mlb_team_id WHEN 135 THEN 'SDP' WHEN 147 THEN 'NYY' END"
+    )
+    conn.execute(
+        "CREATE TABLE bwar_player_seasons AS SELECT * FROM (VALUES (1, 2012, 1, 'NYY'), "
+        "(2, 2012, 1, 'NYY'), (2, 2012, 2, 'FLA'), (3, 2011, 1, 'SDP')) "
+        "v(mlb_id, year_id, stint_id, team_id)"
+    )
+    move(conn, 1, "2012-01-05", "SFA", None, SDP)
+    feed = holders(conn, [1, 2, 3], DEAL, parent_map={})
+    got = last_season_club(conn, feed, DEAL)
+    assert got[1] == feed[1] and got[1].state == "held"
+    assert (got[2].state, got[2].team_id) == ("inferred", 146)
+    assert got[3] == NO_EVIDENCE
+    conn.execute("UPDATE transactions SET date = '2009-02-01'")  # newer than the 2008 season
+    conn.execute("UPDATE bwar_player_seasons SET year_id = 2008")
+    early = date(2009, 4, 1)
+    feed = holders(conn, [1], early, parent_map={})
+    assert last_season_club(conn, feed, early)[1].state == "unknown"
 
 
 def test_a_trade_from_before_signings_were_recorded_proves_nothing(

@@ -4,6 +4,10 @@ The same type-code sets, state names and same-day rule as the Padres ``study/rig
 from this store's ``transactions`` table. A club on either end of a leg may be an affiliate; it is
 resolved to its parent for that season, and a club that cannot be resolved leaves the answer
 unknown rather than naming the affiliate.
+
+Rights move on the feed's ``date``. Its ``effective_date`` is often the player's next reporting
+day: a July trade can carry the following March, and until then would leave him with the club that
+sold him.
 """
 
 from __future__ import annotations
@@ -28,7 +32,8 @@ RETIRED = "RET"  # a club may keep a retired player's rights; the feed does not 
 # against about 170 after), so an older leg cannot say the player was still there later.
 WHOLE_FROM = date(2009, 5, 1)
 
-State = Literal["held", "unsigned", "disputed", "unknown"]
+# "inferred" is not a record: see last_season_club. holders() never returns it.
+State = Literal["held", "unsigned", "disputed", "unknown", "inferred"]
 Basis = Literal["dated", "known"]
 
 
@@ -53,7 +58,7 @@ def holders(
     basis: Basis = "dated",
     parent_map: ParentMap | None = None,
 ) -> dict[int, Holder]:
-    """The rights holder of each player from legs in effect strictly before ``as_of``.
+    """The rights holder of each player from legs dated strictly before ``as_of``.
 
     Strictly before, so a trade dated ``as_of`` never answers who held the player going into it.
 
@@ -61,7 +66,7 @@ def holders(
         conn: Trade Lab database connection.
         player_ids: MLB player ids to answer for.
         as_of: The day of the decision.
-        basis: ``dated`` uses effective dates in the feed's present wording. ``known`` also needs
+        basis: ``dated`` uses deal dates in the feed's present wording. ``known`` also needs
             the row to have been stored before ``as_of``; a reload restamps rows, so before the
             newest load it can only under-report.
         parent_map: From ``learn_parent_map``, to share one map across many calls.
@@ -83,11 +88,11 @@ def holders(
     seen = "AND ingested_at < $as_of" if basis == "known" else ""
     rows = conn.execute(
         f"""
-        SELECT player_id, coalesce(effective_date, date) AS day, type_code,
+        SELECT player_id, date AS day, type_code,
             from_team_id, to_team_id, transaction_id
         FROM transactions
         WHERE player_id IN (SELECT unnest($ids)) AND type_code IN (SELECT unnest($codes))
-            AND coalesce(effective_date, date) < $as_of {seen}
+            AND date < $as_of {seen}
         ORDER BY player_id, day, transaction_id, leg_index
         """,
         {"ids": ids, "codes": sorted(HELD | RELEASED | {RETIRED}), "as_of": as_of},
@@ -123,3 +128,47 @@ def holders(
 
     out = {pid: newest(legs[pid]) if pid in legs else NO_EVIDENCE for pid in ids}
     return out | {pid: PLACEHOLDER for pid in ids if pid <= 0}
+
+
+def last_season_club(
+    conn: duckdb.DuckDBPyConnection,
+    answers: dict[int, Holder],
+    as_of: date,
+) -> dict[int, Holder]:
+    """For players the feed says nothing about, the club they last played for the season before.
+
+    This is weaker than a record. Over 2010 to 2013, where such a player was still with any club it
+    was this one 6,144 times in 6,156, but 842 more times he was already unsigned and the feed had
+    no release. So it can say a named seller is the wrong club. It cannot say he was under contract.
+
+    Args:
+        conn: Trade Lab database connection.
+        answers: What :func:`holders` returned for the same ``as_of``.
+        as_of: The day of the decision.
+
+    Returns:
+        ``answers`` with some unknowns replaced by state ``inferred``. An unknown that rests on a
+        feed row from after that season stays unknown, because the row is newer.
+    """
+    prior = as_of.year - 1
+    ids = [
+        pid
+        for pid, a in answers.items()
+        if a == NO_EVIDENCE or (a.state == "unknown" and a.date and a.date < WHOLE_FROM)
+        if a.date is None or a.date.year <= prior
+    ]
+    rows = conn.execute(
+        """
+        SELECT s.mlb_id, coalesce(t.mlb_team_id, a.mlb_team_id)
+        FROM bwar_player_seasons s
+        LEFT JOIN teams t ON t.bref_code = s.team_id
+        LEFT JOIN team_aliases a ON a.bref_code = s.team_id
+        WHERE s.year_id = ? AND s.mlb_id IN (SELECT unnest(?::INTEGER[]))
+        QUALIFY row_number() OVER (PARTITION BY s.mlb_id ORDER BY s.stint_id DESC) = 1
+        """,
+        [prior, ids],
+    ).fetchall()
+    why = f"last played for this club in {prior}; no feed row says he was still under contract"
+    return answers | {
+        pid: Holder("inferred", team, None, why) for pid, team in rows if team is not None
+    }
