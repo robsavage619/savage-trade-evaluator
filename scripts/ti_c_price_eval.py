@@ -267,6 +267,7 @@ def evaluate(deals: pd.DataFrame) -> tuple[pd.DataFrame, list[dict[str, object]]
             "quality_flags": list(t["flags"]),
             "missing_reason": est.missing_reason or t["price_missing_reason"],
             "comparables_detail": est.comparables,
+            "agreement_check": est.agreement,
             "exclusions": est.exclusions,
             "p50_without_closest": est.p50_without_closest,
         }
