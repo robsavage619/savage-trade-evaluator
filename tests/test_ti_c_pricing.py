@@ -165,7 +165,7 @@ def test_too_few_comparables_returns_no_estimate_not_zero() -> None:
 def test_a_rule_for_rentals_is_told_apart_from_prices_rising_for_everyone() -> None:
     """Both worlds used to print the same kind of gap across agreements (A5-15)."""
 
-    def deals(only_rentals: bool, factor: float) -> pd.DataFrame:
+    def deals(only_rentals: bool, factor: float, controlled: float = 1.0) -> pd.DataFrame:
         rng = np.random.default_rng(8)
         n = 400
         d = pd.DataFrame({
@@ -178,6 +178,7 @@ def test_a_rule_for_rentals_is_told_apart_from_prices_rising_for_everyone() -> N
         d["price_war"] = 3 + 1.5 * d["acq_war"] + rng.normal(0, 0.6, n)
         hit = (d["season"] == 2023) & ((d["control_left_max"] == 0) | (not only_rentals))
         d.loc[hit, "price_war"] *= factor
+        d.loc[(d["season"] == 2023) & (d["control_left_max"] > 0), "price_war"] *= controlled
         return d
 
     def read(d: pd.DataFrame) -> dict:
@@ -192,6 +193,8 @@ def test_a_rule_for_rentals_is_told_apart_from_prices_rising_for_everyone() -> N
     assert "both classes moved" in str(everyone["reading"])
     assert "this class moved more" in str(rentals["reading"])
     assert nobody["reading"] == "cannot tell"
+    # Rentals fell a little while the other class rose a lot: not a move in rentals.
+    assert read(deals(True, 0.85, 1.5))["reading"] == "cannot tell"
     assert ti_price.agreement_check(_deals().iloc[20], _deals()) is None  # too few deals
 
 

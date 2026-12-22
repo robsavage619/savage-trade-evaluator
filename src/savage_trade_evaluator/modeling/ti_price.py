@@ -148,8 +148,8 @@ def agreement_check(
     d = earlier.dropna(subset=[*DIST_DIMS, "price_war"])
     rental = (d["control_left_max"] <= 1).to_numpy()
     now = (d["season"].map(epoch_of) == epoch_of(int(target["season"]))).to_numpy()
-    own = rental == bool(target["control_left_max"] <= 1)
-    cells = [own & ~now, own & now, ~own & ~now, ~own & now]
+    mine = rental == bool(target["control_left_max"] <= 1)
+    cells = [mine & ~now, mine & now, ~mine & ~now, ~mine & now]
     if min(int(c.sum()) for c in cells) < MIN_CLASS_DEALS:
         return None
     price = d["price_war"].to_numpy(dtype=float)
@@ -169,9 +169,10 @@ def agreement_check(
     gaps = np.column_stack([draws, draws[:, 0] - draws[:, 1]])
     lo, hi = np.nanpercentile(gaps[1:], [2.5, 97.5], axis=0)
     own_moved, other_moved, apart = ((lo > 0) | (hi < 0)).tolist()
-    if own_moved and apart:
+    own, other = gaps[0, :2]
+    if own_moved and apart and abs(own) > abs(other):
         reading = "this class moved more than deals the rule does not touch"
-    elif own_moved and other_moved:
+    elif own_moved and other_moved and own * other > 0:
         reading = "both classes moved, so this is not evidence of a rule for one of them"
     else:
         reading = "cannot tell"
