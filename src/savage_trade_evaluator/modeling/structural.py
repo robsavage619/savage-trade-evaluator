@@ -462,6 +462,14 @@ def difference_atoms(
     return values, weights
 
 
+# Checked on the 33 deadline rentals of 2010-13 whose contract end is on record: mean forecast
+# 0.48 against 0.10 WAR earned before control ended. The training target counts re-signed seasons.
+RENTAL_READS_HIGH = (
+    "reads high for a player in his last season of control: on 33 deadline rentals (2010-13) it "
+    "forecast 0.48 WAR on average and they earned 0.10 before control ended"
+)
+
+
 def score_players(
     player_mlb_ids: list[int],
     trade_date: date,
@@ -477,8 +485,8 @@ def score_players(
 
     Returns:
         Dict with mean, median, p5, p95, p_positive (all from the analytic atom
-        summary the browser also uses), the structural ``features`` used, and a
-        ``note`` if the date was adjusted.
+        summary the browser also uses), the structural ``features`` used, a ``note`` if the
+        date was adjusted, and ``known_bias`` when a player's control ends that season.
     """
     feats, note = hypothetical_features(player_mlb_ids, trade_date, control_through)
     features = {c: float(feats[c].iloc[0]) for c in FEATURES}
@@ -496,4 +504,7 @@ def score_players(
         "features": features,
         "train_end_season": TRAIN_END_SEASON,
         "note": note,
+        "known_bias": RENTAL_READS_HIGH
+        if control_through and min(control_through.values()) <= trade_date.year
+        else None,
     }

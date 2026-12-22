@@ -1440,6 +1440,8 @@ def score_trade(
             p95_s = f"{p95_v:+.2f}"
 
         typer.echo(f"  {label:<17}  {mean_s:>8}  {p5_s:>9}  {p95_s:>9}  {p_pos:>5.0%}")
+        if o.get("known_bias"):
+            typer.echo(f"    ^ {o['known_bias']}")
 
     typer.echo("")
     typer.echo(
