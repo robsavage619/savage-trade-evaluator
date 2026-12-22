@@ -1683,37 +1683,28 @@ def suggest_trades(
     pool_size: int = typer.Option(50, "--pool-size", help="Max candidates to evaluate."),
     top_n: int = typer.Option(10, "--top-n", help="Number of recommendations to display."),
 ) -> None:
-    """Rank trade acquisition candidates for a target team.
+    """Rank players on other clubs by the WAR they would bring before control ends.
 
-    Scans players on other teams above the WAR threshold, scores each
-    hypothetical trade under the V3 model, and ranks by expected WAR delta.
+    Uses captured WAR from the structural model. Where the record does not settle a player's
+    last season of control, he is ranked on the shortest plausible one. The model has no
+    club-fit or cost term, so this is a list of valuable players, not of good deals.
 
     Example:
         ste suggest-trades --receiver HOU --season 2025 --top-n 10
     """
     configure_logging()
-    import pandas as pd
 
     receiver = receiver.upper()
 
-    from savage_trade_evaluator.modeling.feature_assembler import assemble_hypothetical
-    from savage_trade_evaluator.modeling.scenario_engine import score_hypothetical
+    from savage_trade_evaluator.modeling import structural
     from savage_trade_evaluator.rules import trade_validity
+    from savage_trade_evaluator.storage import affiliate_parent
 
+    when = trade_validity.default_date(season)
     lookup_season = season - 1
 
     with db.connect(read_only=True) as conn:
         _validate_bref_codes(conn, [receiver])
-
-        tsf_row = conn.execute(
-            "SELECT 1 FROM team_season_features WHERE bref_code = ? AND season = ? LIMIT 1",
-            [receiver, season],
-        ).fetchone()
-        if tsf_row is None:
-            typer.echo(
-                f"⚠ no org context for {receiver}/{season} — scored as league average",
-                err=False,
-            )
 
         candidates_raw = conn.execute(
             """
@@ -1749,7 +1740,7 @@ def suggest_trades(
                 int(p): t
                 for p, t in zip(candidates_raw["mlb_id"], candidates_raw["team_id"], strict=True)
             },
-            trade_validity.default_date(season),
+            when,
         )
 
     n_before = len(candidates_raw)
@@ -1765,74 +1756,107 @@ def suggest_trades(
         )
         raise typer.Exit(code=1)
 
-    typer.echo(f"scoring {len(candidates)} candidates for {receiver} ← * (season={season})…")
+    typer.echo(f"scoring {len(candidates)} candidates for {receiver} ← * (as of {when})…")
 
     rows: list[dict] = []
+    left_out: list[str] = []
+    notes: set[str] = set()
+    with db.connect(read_only=True) as conn:
+        parent_map = affiliate_parent.learn_parent_map(conn)
+        checks = {
+            pid: trade_validity.check_trade(
+                conn,
+                receiver=receiver,
+                sender=str(club),
+                player_ids=[pid],
+                when=when,
+                parent_map=parent_map,
+            )
+            for pid, club in zip(
+                candidates["mlb_id"].astype(int), candidates["team_id"], strict=True
+            )
+        }
     for _, cand in candidates.iterrows():
         pid = int(cast("int", cand["mlb_id"]))
-        sender_team = str(cand["team_id"])
         name = str(cand["full_name"] or f"#{pid}")
-        prior_war = float(cast("float", cand["total_war"]))
+        check = checks[pid]
+        if check.refusals:
+            left_out.append(f"{name}: {'; '.join(check.refusals)}")
+            continue
+        ends = trade_validity.control_scenarios(check.control)
         try:
-            feats = assemble_hypothetical(receiver, sender_team, [pid], season)
-            scored = score_hypothetical(
-                feats, receiver_bref=receiver, sender_bref=sender_team, trade_season=season
-            )
-            wd = scored.get("war_delta", {})
-            rows.append(
-                {
-                    "player_id": pid,
-                    "player_name": name,
-                    "sender": sender_team,
-                    "prior_war": prior_war,
-                    "war_delta_mean": wd.get("mean", float("nan")),
-                    "war_delta_p5": wd.get("p5", float("nan")),
-                    "war_delta_p95": wd.get("p95", float("nan")),
-                    "p_positive": wd.get("p_positive", float("nan")),
-                }
-            )
-        except Exception as exc:
-            logger.warning("skipped player %s (%s): %s", pid, name, exc)
+            by_end = [structural.score_players([pid], when, control) for _, control in ends]
+        except ValueError as exc:
+            left_out.append(f"{name}: {exc}")
+            continue
+        notes |= {str(o["note"]) for o in by_end if o["note"]}
+        rows.append(
+            {
+                "name": name,
+                "sender": str(cand["team_id"]),
+                "prior_war": float(cast("float", cand["total_war"])),
+                "ends": (ends[0][0], ends[-1][0]),
+                "short": by_end[0],
+                "long": by_end[-1]["mean"],
+                "assumed": set(check.assumptions),
+                "rental_note": by_end[0].get("known_bias"),
+            }
+        )
 
+    if left_out:
+        typer.echo(f"left out {len(left_out)} candidate(s):")
+        for reason in left_out:
+            typer.echo(f"  - {reason}")
     if not rows:
-        typer.echo("no results — all candidates failed to score")
+        typer.echo("no results: no candidate could be scored")
         raise typer.Exit(code=1)
 
-    n_skipped = len(candidates) - len(rows)
-    if n_skipped:
-        typer.echo(
-            f"scored {len(rows)}/{len(candidates)} candidates; {n_skipped} failed (see logs)"
-        )
+    rows.sort(key=lambda r: r["short"]["mean"], reverse=True)
 
-    scored_df = pd.DataFrame(rows).sort_values("war_delta_mean", ascending=False)
-
-    sep = "━" * 80
+    sep = "━" * 88
     typer.echo("")
     typer.echo(sep)
-    typer.echo(f"  TOP TRADE TARGETS FOR {receiver}  |  season {season}  (V3.2)")
+    typer.echo(f"  MOST CAPTURED WAR AVAILABLE TO {receiver}  |  as of {when}")
     typer.echo(sep)
     typer.echo(
-        f"  {'#':<3}  {'Player':<24}  {'From':>4}  {'WAR(pr)':>7}  "
-        f"{'E[ΔW]':>7}  {'P5':>6}  {'P95':>6}  {'P(+)':>5}"
+        f"  {'#':<3}  {'Player':<24}  {'From':>4}  {'WAR(pr)':>7}  {'Control':>9}  "
+        f"{'Mean':>6}  {'P5':>6}  {'P95':>6}  {'If longest':>10}"
     )
-    typer.echo("  " + "─" * 74)
+    typer.echo("  " + "─" * 84)
 
-    for rank, (_, r) in enumerate(scored_df.head(top_n).iterrows(), start=1):
-        name_trunc = str(r["player_name"])[:23]
+    shown = rows[:top_n]
+    shared = set.intersection(*(r["assumed"] for r in rows))
+    for rank, r in enumerate(shown, start=1):
+        first, last = r["ends"]
+        control = str(first) if first == last else f"{first}-{last % 100:02d}"
+        longest = "" if first == last else f"{r['long']:+.2f}"
+        marks = ("?" if r["assumed"] - shared else "") + ("^" if r["rental_note"] else "")
         typer.echo(
-            f"  {rank:<3}  {name_trunc:<24}  {r['sender']:>4}  "
-            f"{r['prior_war']:>7.1f}  "
-            f"{r['war_delta_mean']:>+7.2f}  "
-            f"{r['war_delta_p5']:>+6.2f}  "
-            f"{r['war_delta_p95']:>+6.2f}  "
-            f"{r['p_positive']:>4.0%}"
+            f"  {rank:<3}  {r['name'][:23]:<24}  {r['sender']:>4}  {r['prior_war']:>7.1f}  "
+            f"{control:>9}  {r['short']['mean']:>+6.2f}  {r['short']['p5']:>+6.2f}  "
+            f"{r['short']['p95']:>+6.2f}  {longest:>10} {marks}".rstrip()
         )
 
     typer.echo("")
     typer.echo(
-        f"  Evaluated {len(rows)}/{len(candidates)} candidates  |  "
-        f"min_war={min_war}  |  Model: V3.2"
+        "  Ranked on captured WAR (structural model) with the shortest control the record allows."
     )
+    typer.echo(
+        "  Salary, asking price and club fit are not in it, so apart from a club's own players"
+    )
+    typer.echo("  the order is the same for every club.")
+    typer.echo(
+        "  An extension signed before free agency is not on record, so its player may rank too low."
+    )
+    for assumption in sorted(shared):
+        typer.echo(f"  Assumed for everyone: {assumption}")
+    if any(r["assumed"] - shared for r in shown):
+        typer.echo("  ? = something about this player is assumed too; see ste score-trade.")
+    for note in sorted({r["rental_note"] for r in shown if r["rental_note"]}):
+        typer.echo(f"  ^ = {note}")
+    for note in sorted(notes):
+        typer.echo(f"  ⚠ {note}")
+    typer.echo(f"  Scored {len(rows)}/{len(candidates)} candidates  |  min_war={min_war}")
     typer.echo(sep)
     typer.echo("")
 

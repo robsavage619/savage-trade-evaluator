@@ -117,8 +117,8 @@ The CLI (`ste`) is the Python entry point: 9 top-level commands and 8 sub-apps
 (`ingest`, `analyze`, `backtest`, `v2`, `v3`, `report`, `brief`, `research`).
 `score-trade` reports captured WAR from the structural two-part model
 (`modeling/structural.py`), which is the model the benchmark gates, alongside
-the V3 rows. `score-trade` and `suggest-trades` both run through `assemble_hypothetical` and
-`score_hypothetical` against the cached V3 fit.
+the V3 rows, which run through `assemble_hypothetical` and `score_hypothetical` against the
+cached V3 fit. `suggest-trades` ranks on captured WAR alone and never loads V3.
 
 The frontend never calls Python at runtime. `scripts/export_*.py` read DuckDB and
 write typed JSON into `frontend/src/data/`, which the SPA hydrates at build time.

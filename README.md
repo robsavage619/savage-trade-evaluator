@@ -621,7 +621,7 @@ I set the questions, the pre-registration rule (write the test down before runni
   it beyond who controls the player and for how long. The structural model has no
   club-context term, so it cannot rank the same player differently for different
   clubs.
-- **Some tools still run on the older model.** `suggest-trades`, trade cycles, and
+- **Some tools still run on the older model.** Trade cycles and
   the buy-low engines rank on V3 or on browser-side heuristics, and are unvalidated
   until a context effect beats the structural model on the folds.
 - **These are effects on trades that happened, not on trades in general.** GMs

@@ -323,8 +323,9 @@ Spotrac's cap hit, which priced Kyle Tucker at $1.0M against $81.9M, and from an
 arbitration forecast that priced a pre-arbitration player at $7.7M.
 
 Still on the old browser-side heuristic: the buy-low and deals-that-clear engines
-and the package skeletons that feed the AI brief. `suggest-trades` and trade
-cycles still rank on V3 `war_delta`. The
+and the package skeletons that feed the AI brief. Trade
+cycles still rank on V3 `war_delta`. `suggest-trades` ranks on captured WAR and says that
+its order is the same for every club. The
 structural model has no club-context term, so it cannot rank the same player
 differently for different clubs; those tools depend on exactly that, and they are
 unvalidated until a context effect beats the structural model on the folds.
