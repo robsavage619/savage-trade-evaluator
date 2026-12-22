@@ -78,8 +78,8 @@ def test_maturity_rule() -> None:
 def test_sealed_trades_get_no_labels_and_never_mature() -> None:
     c = _conn()
     c.execute(
-        "INSERT INTO trade_player_unified SELECT 9, 0, '2022-07-01', 2022, 3, 'P3', from_team_id,"
-        " from_team_bref, from_team_name, to_team_id, to_team_bref, to_team_name, 'deal'"
+        "INSERT INTO trade_player_unified SELECT * REPLACE (9 AS trade_event_id, 0 AS leg_index,"
+        " DATE '2022-07-01' AS date, 2022 AS trade_season, 3 AS mlb_player_id, 'P3' AS player_name)"
         " FROM trade_player_unified WHERE trade_event_id = 1"
     )
     c.execute("INSERT INTO bwar_player_seasons VALUES ('B', 3, 2022, 'AAA', 9.0, 99)")
@@ -221,7 +221,7 @@ def test_crps_rows_matches_the_tested_scalar_and_brier() -> None:
 def test_deadline_gap_uses_the_seasons_dated_deadline() -> None:
     d24, fb24 = ti_price.deadline_for(2024)
     assert (d24, fb24) == (pd.Timestamp("2024-07-30"), False)
-    assert ti_price.deadline_gap_days(pd.Timestamp("2024-07-30"), d24) == 0
+    assert ti_price.deadline_gap_days(d24, d24) == 0
     assert ti_price.deadline_for(2020)[0] == pd.Timestamp("2020-08-31")
     assert ti_price.deadline_for(2016)[0] == pd.Timestamp("2016-08-01")
 
