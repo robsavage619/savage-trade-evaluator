@@ -69,6 +69,24 @@ def test_maturity_rule() -> None:
     assert ti_labels.is_mature(fs, 5, date(2018, 7, 31)).tolist() == [True, False, False]
 
 
+def test_sealed_trades_get_no_labels_and_never_mature() -> None:
+    c = _conn()
+    c.execute(
+        "INSERT INTO trade_player_unified SELECT 9, 0, '2022-07-01', 2022, 3, 'P3', from_team_id,"
+        " from_team_bref, from_team_name, to_team_id, to_team_bref, to_team_name, 'deal'"
+        " FROM trade_player_unified WHERE trade_event_id = 1"
+    )
+    c.execute("INSERT INTO bwar_player_seasons VALUES ('B', 3, 2022, 'AAA', 9.0, 99)")
+    legs = ti_labels.add_labels(ti_labels.build_legs(c, 2010), c, horizon=5).set_index(
+        "trade_event_id"
+    )
+    labels = [x for x in legs.columns if x.startswith(("same_club_war", "rights_"))]
+    assert labels and legs.loc[9, labels].isna().all()
+    assert legs.loc[[1, 2, 3, 4], labels].notna().all().all()
+    first = np.array([2019, 2021, 2022, 2023])
+    assert ti_labels.is_mature(first, 2, date(2026, 12, 1)).tolist() == [True, True, False, False]
+
+
 def test_rights_label_stops_at_exit_and_same_club_label_double_counts_reunion() -> None:
     c = _conn()
     legs = ti_labels.add_labels(ti_labels.build_legs(c, 2010), c, horizon=5).set_index(
