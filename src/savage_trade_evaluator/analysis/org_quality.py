@@ -179,7 +179,7 @@ def _load_player_facts() -> pd.DataFrame:
         drafted = conn.execute(
             """
             SELECT mlb_player_id, MIN(draft_year) AS first_draft_year,
-                   ANY_VALUE(team_name) AS drafting_team_name
+                   ARG_MAX(team_name, draft_year) AS drafting_team_name
             FROM draft_picks
             WHERE mlb_player_id IS NOT NULL
             GROUP BY mlb_player_id
@@ -232,6 +232,40 @@ def _intl_credit(df: pd.DataFrame) -> pd.DataFrame:
     return grouped.sort_values("intl_war", ascending=False)
 
 
+def _draft_yield(player_facts: pd.DataFrame, since_year: int = 1990) -> pd.DataFrame:
+    """What each club got from everyone it drafted, including those who never debuted.
+
+    A player counts once, for the last club to draft him, and classes from the last ten
+    years are left out because their players are still arriving. Draftees who did not sign
+    count as misses: the store does not say who signed.
+    """
+    with db.connect(read_only=True) as conn:
+        picks = conn.execute(
+            """
+            SELECT mlb_player_id, ARG_MAX(team_name, draft_year) AS team_name
+            FROM draft_picks
+            WHERE mlb_player_id IS NOT NULL
+            GROUP BY mlb_player_id
+            HAVING MAX(draft_year) BETWEEN ? AND (SELECT MAX(year_id) FROM bwar_player_seasons) - 10
+            """,
+            [since_year],
+        ).df()
+    picks["team"] = cast(pd.Series, picks["team_name"]).map(DRAFT_NAME_TO_BREF)
+    career = cast(pd.Series, player_facts.set_index("mlb_id")["career_war"])
+    picks["career_war"] = cast(pd.Series, picks["mlb_player_id"]).map(career)
+    out = cast(
+        pd.DataFrame,
+        picks.groupby("team").agg(
+            n_drafted=("mlb_player_id", "count"),
+            n_drafted_debuted=("career_war", "count"),
+            drafted_war=("career_war", "sum"),
+        ),
+    )
+    out["debut_rate"] = out["n_drafted_debuted"] / out["n_drafted"]
+    out["war_per_100_drafted"] = 100 * out["drafted_war"] / out["n_drafted"]
+    return out
+
+
 def _trade_delta() -> pd.DataFrame:
     with db.connect(read_only=True) as conn:
         df = conn.execute(
@@ -260,8 +294,15 @@ def _trade_delta() -> pd.DataFrame:
 def org_quality_map() -> pd.DataFrame:
     """Return one row per franchise with dev WAR, trade Δ, and quadrant label.
 
+    ``dev_war`` and ``total_dev_war`` are volume: career WAR of everyone who debuted here,
+    each player once. ``intl_war`` is the undrafted part of it, not an addition. For how well
+    a club did per player, read ``war_per_100_drafted`` and ``debut_rate``, which count the
+    draftees who never debuted. Undrafted signees who never debuted are not in the store, so
+    no rate is given for them.
+
     Columns: franchise, full_name, dev_war, intl_war, total_dev_war, trade_delta,
-             n_mlb_debutees, n_intl, n_trades, quadrant, rank_dev, rank_trade
+             n_mlb_debutees, n_intl, n_drafted, n_drafted_debuted, drafted_war, debut_rate,
+             war_per_100_drafted, n_trades, quadrant, rank_dev, rank_dev_rate, rank_trade
     """
     df = _load_player_facts()
     dev = _dev_credit(df)
@@ -271,7 +312,8 @@ def org_quality_map() -> pd.DataFrame:
     combined = cast(pd.DataFrame, dev[["dev_war", "n_mlb_debutees"]]).copy()
     combined["intl_war"] = intl["intl_war"].reindex(combined.index, fill_value=0.0)
     combined["n_intl"] = intl["n_intl"].reindex(combined.index, fill_value=0)
-    combined["total_dev_war"] = combined["dev_war"] + combined["intl_war"]
+    combined["total_dev_war"] = combined["dev_war"]  # already holds intl_war
+    combined = combined.join(_draft_yield(df))
     combined["trade_delta"] = trade["mean_delta_war"].reindex(combined.index, fill_value=0.0)
     combined["n_trades"] = trade["n_trades"].reindex(combined.index, fill_value=0)
 
@@ -296,5 +338,10 @@ def org_quality_map() -> pd.DataFrame:
     total_dev = cast(pd.Series, combined["total_dev_war"])
     trade_delta = cast(pd.Series, combined["trade_delta"])
     combined["rank_dev"] = total_dev.rank(ascending=False).astype(int)
+    combined["rank_dev_rate"] = (
+        cast(pd.Series, combined["war_per_100_drafted"])
+        .rank(ascending=False, method="min")
+        .astype("Int64")
+    )
     combined["rank_trade"] = trade_delta.rank(ascending=False).astype(int)
     return combined.reset_index(drop=True).sort_values("total_dev_war", ascending=False)

@@ -380,7 +380,7 @@
 
     <p>
       We built a 2D coordinate map of every current franchise:
-      <strong>Dev WAR</strong> (career WAR of players who debuted with this team, 1990+)
+      <strong>Dev WAR</strong> (career WAR of players who debuted with this team, 1990+; a volume, so a club that signs more players ranks higher)
       and <strong>Trade Δ WAR</strong> (mean change in player WAR before vs after departing
       the franchise in a trade). The two axes are roughly independent — being great at player
       development does not predict being good at trading.
@@ -401,16 +401,16 @@
           <div class="val">{{ '%+.3f'|format(oq_median_trade) }}</div>
         </div>
         <div class="ev-item">
-          <label>Only HIGH-DEV / POS-TRADE</label>
-          <div class="val pos">HOU</div>
+          <label>HIGH-DEV / POS-TRADE</label>
+          <div class="val pos">{{ oq_high_pos | join(', ') }}</div>
         </div>
         <div class="ev-item">
           <label>Best Trade Δ</label>
-          <div class="val pos">STL</div>
+          <div class="val pos">{{ oq_best_trade }}</div>
         </div>
         <div class="ev-item">
-          <label>Best Dev Pipeline</label>
-          <div class="val pos">CLE</div>
+          <label>Most WAR per Draftee</label>
+          <div class="val pos">{{ oq_best_rate }}</div>
         </div>
       </div>
     </div>
@@ -420,7 +420,7 @@
     <h3>Top 5 by total dev WAR</h3>
     <table>
       <thead>
-        <tr><th>Team</th><th>Full Name</th><th>Dev WAR</th><th>Trade Δ</th><th>Quadrant</th></tr>
+        <tr><th>Team</th><th>Full Name</th><th>Dev WAR</th><th>WAR per 100 drafted</th><th>Trade Δ</th><th>Quadrant</th></tr>
       </thead>
       <tbody>
         {% for row in top5 %}
@@ -428,6 +428,7 @@
           <td>{{ row.franchise }}</td>
           <td class="label">{{ row.full_name }}</td>
           <td>{{ '%.0f'|format(row.total_dev_war) }}</td>
+          <td>{{ '%.0f'|format(row.war_per_100_drafted) }}</td>
           <td class="{{ 'pos' if row.trade_delta > 0 else 'neg' }}">{{ '%+.3f'|format(row.trade_delta) }}</td>
           <td class="label">{{ row.quadrant }}</td>
         </tr>
@@ -438,7 +439,7 @@
     <h3 style="margin-top:20px">Bottom 5 by total dev WAR</h3>
     <table>
       <thead>
-        <tr><th>Team</th><th>Full Name</th><th>Dev WAR</th><th>Trade Δ</th><th>Quadrant</th></tr>
+        <tr><th>Team</th><th>Full Name</th><th>Dev WAR</th><th>WAR per 100 drafted</th><th>Trade Δ</th><th>Quadrant</th></tr>
       </thead>
       <tbody>
         {% for row in bot5 %}
@@ -446,6 +447,7 @@
           <td>{{ row.franchise }}</td>
           <td class="label">{{ row.full_name }}</td>
           <td>{{ '%.0f'|format(row.total_dev_war) }}</td>
+          <td>{{ '%.0f'|format(row.war_per_100_drafted) }}</td>
           <td class="{{ 'pos' if row.trade_delta > 0 else 'neg' }}">{{ '%+.3f'|format(row.trade_delta) }}</td>
           <td class="label">{{ row.quadrant }}</td>
         </tr>

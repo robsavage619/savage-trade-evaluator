@@ -37,7 +37,7 @@ _BASE_LAYOUT: dict[str, Any] = dict(
 def org_quality_scatter(df: pd.DataFrame) -> go.Figure:
     """R-31: 2D scatter of franchise dev WAR vs mean trade Δ WAR.
 
-    df must have columns: franchise, full_name, total_dev_war, trade_delta, quadrant.
+    df is the frame :func:`analysis.org_quality.org_quality_map` returns.
     """
     median_dev = df["total_dev_war"].median()
     median_trade = df["trade_delta"].median()
@@ -95,13 +95,24 @@ def org_quality_scatter(df: pd.DataFrame) -> go.Figure:
                     color=color_map.get(str(quadrant), _GRAY),
                     line=dict(width=1, color="rgba(255,255,255,0.3)"),
                 ),
-                customdata=group[["full_name", "n_trades", "n_mlb_debutees"]].values,
+                customdata=group[
+                    [
+                        "full_name",
+                        "n_trades",
+                        "n_mlb_debutees",
+                        "n_drafted",
+                        "n_drafted_debuted",
+                        "war_per_100_drafted",
+                    ]
+                ].values,
                 hovertemplate=(
                     "<b>%{customdata[0]}</b><br>"
                     "Dev WAR: %{x:.0f}<br>"
                     "Trade Δ: %{y:+.3f} WAR/trade<br>"
                     "Trades analyzed: %{customdata[1]}<br>"
-                    "MLB debutees: %{customdata[2]}<extra></extra>"
+                    "MLB debutees: %{customdata[2]}<br>"
+                    "Drafted: %{customdata[3]}, reached MLB: %{customdata[4]}<br>"
+                    "WAR per 100 drafted: %{customdata[5]:.0f}<extra></extra>"
                 ),
             )
         )
@@ -113,7 +124,7 @@ def org_quality_scatter(df: pd.DataFrame) -> go.Figure:
             font=dict(size=15),
         ),
         xaxis=dict(
-            title="Total Dev WAR (career WAR of players who debuted for this franchise, 1990+)",
+            title="Dev volume (career WAR of players who debuted for this franchise, 1990+)",
             gridcolor="rgba(255,255,255,0.06)",
             zerolinecolor="rgba(255,255,255,0.15)",
         ),
@@ -132,13 +143,13 @@ def org_quality_scatter(df: pd.DataFrame) -> go.Figure:
         height=560,
     )
 
-    # Annotate noteworthy teams
-    for team, note in [
-        ("HOU", "Only HIGH-DEV / POS-TRADE"),
-        ("STL", "Best trade Δ"),
-        ("CLE", "Best dev pipeline"),
-        ("SFG", "Last on both axes"),
+    # Read from the table, so a note cannot outlive the ranking it describes
+    for rank_col, note in [
+        ("rank_trade", "Best trade Δ"),
+        ("rank_dev", "Most dev volume"),
+        ("rank_dev_rate", "Most WAR per draftee"),
     ]:
+        team = df.loc[df[rank_col].astype(float).idxmin(), "franchise"]
         row = cast(pd.DataFrame, df[df["franchise"] == team])
         if row.empty:
             continue

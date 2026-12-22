@@ -359,7 +359,7 @@ def main() -> None:
 
     # === 4) 2D MAP: DEV-CREDIT (incl. intl) vs TRADE-DELTA ===
     print("\n" + "=" * 100)
-    print("2D ORG QUALITY MAP: total DEV WAR (debut + int'l) vs mean TRADE Δ WAR")
+    print("2D ORG QUALITY MAP: total DEV WAR (int'l is part of it) vs mean TRADE Δ WAR")
     print("=" * 100)
     print(
         "DEV-WAR higher = better dev pipeline. TRADE-Δ negative = sell-high or system-tax pattern."
@@ -367,7 +367,7 @@ def main() -> None:
     print()
     combined = dev[["dev_war"]].copy()
     combined["intl_war"] = intl["intl_war"].reindex(combined.index, fill_value=0)
-    combined["total_dev_war"] = combined["dev_war"] + combined["intl_war"]
+    combined["total_dev_war"] = combined["dev_war"]  # already holds intl_war
     combined["trade_delta"] = trade["mean_delta_war"].reindex(combined.index, fill_value=0.0)
     combined = combined.sort_values("total_dev_war", ascending=False)
 
