@@ -32,3 +32,13 @@ def test_a_column_with_no_training_values_is_not_multiplied_by_a_guess(
     assert abs(samples.mean()) < 2 and samples.std() < 5
     higher = v3.predict(fit, row.assign(feat_a=1.5), multiple_imputation=fill_missing)
     assert higher.mean() > samples.mean()
+
+
+def test_the_older_models_drop_a_column_that_never_varied() -> None:
+    from savage_trade_evaluator.modeling.v2.multilevel import _standardize
+
+    train = pd.DataFrame({"feat_a": [0.0, 1.0, 2.0], "feat_b": 0.1})
+    x, means, stds = _standardize(train, ("feat_a", "feat_b"))
+    assert np.isfinite(x).all()
+    later = pd.DataFrame({"feat_a": [1.0], "feat_b": [50.0]})
+    assert ((later - means) / stds).loc[0, "feat_b"] == 0.0

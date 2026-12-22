@@ -115,7 +115,8 @@ def fit_multilevel(
     team_to_idx = {t: i for i, t in enumerate(teams)}
 
     feature_means = train[list(FEATURE_COLUMNS)].mean()
-    feature_stds = train[list(FEATURE_COLUMNS)].std().replace(0, 1.0)
+    # A column that never varied in training has no learned effect: dividing by inf drops it.
+    feature_stds = train[list(FEATURE_COLUMNS)].std().where(lambda s: s > 1e-12, np.inf)
 
     def standardize(d: pd.DataFrame) -> np.ndarray:
         return ((d[list(FEATURE_COLUMNS)] - feature_means) / feature_stds).to_numpy(dtype=float)

@@ -45,7 +45,8 @@ def _standardize(
 ) -> tuple[np.ndarray, pd.Series, pd.Series]:
     """Z-score each feature column. Returns (matrix, means, stds)."""
     means = df[list(feature_cols)].mean()
-    stds = df[list(feature_cols)].std().replace(0, 1.0)
+    # A column that never varied in training has no learned effect: dividing by inf drops it.
+    stds = df[list(feature_cols)].std().where(lambda s: s > 1e-12, np.inf)
     x = ((df[list(feature_cols)] - means) / stds).to_numpy(dtype=float)
     return x, means, stds
 

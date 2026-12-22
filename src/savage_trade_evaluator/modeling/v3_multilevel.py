@@ -74,7 +74,8 @@ def fit_v3_multilevel(
     team_idx = np.array([team_to_idx[t] for t in train["receiver_bref"]])
 
     means = train[list(feature_cols)].mean()
-    stds = train[list(feature_cols)].std().replace(0, 1.0)
+    # A column that never varied in training has no learned effect: dividing by inf drops it.
+    stds = train[list(feature_cols)].std().where(lambda s: s > 1e-12, np.inf)
     x = ((train[list(feature_cols)] - means) / stds).to_numpy(dtype=float)
     y = train[outcome].to_numpy(dtype=float)
     y_mean = float(y.mean())
