@@ -147,13 +147,16 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     """,
     """
     CREATE OR REPLACE VIEW trade_player_war_window AS
+    -- war_rep is the part of WAR that playing time alone earns (replacement runs), for hitters and
+    -- pitchers; war minus war_rep is how well he played. pa is batting only.
     WITH season_war AS (
         -- one row per (player, year): total WAR summed across roles & stints
         SELECT
             mlb_id,
             year_id,
             SUM(war)::DOUBLE AS war,
-            SUM(g)::INTEGER AS g
+            SUM(pa)::INTEGER AS pa,
+            SUM(war_rep)::DOUBLE AS war_rep
         FROM bwar_player_seasons
         WHERE mlb_id IS NOT NULL
         GROUP BY mlb_id, year_id
@@ -185,7 +188,21 @@ VIEW_STATEMENTS: tuple[str, ...] = (
         t2.war     AS war_t_plus_2,
         t3.war     AS war_t_plus_3,
         t4.war     AS war_t_plus_4,
-        t5.war     AS war_t_plus_5
+        t5.war     AS war_t_plus_5,
+        prior.pa AS pa_t_minus_1,
+        same.pa AS pa_t_total,
+        t1.pa AS pa_t_plus_1,
+        t2.pa AS pa_t_plus_2,
+        t3.pa AS pa_t_plus_3,
+        t4.pa AS pa_t_plus_4,
+        t5.pa AS pa_t_plus_5,
+        prior.war_rep AS war_rep_t_minus_1,
+        same.war_rep AS war_rep_t_total,
+        t1.war_rep AS war_rep_t_plus_1,
+        t2.war_rep AS war_rep_t_plus_2,
+        t3.war_rep AS war_rep_t_plus_3,
+        t4.war_rep AS war_rep_t_plus_4,
+        t5.war_rep AS war_rep_t_plus_5
     FROM trade_player_unified t
     LEFT JOIN season_war prior ON prior.mlb_id = t.mlb_player_id
                               AND prior.year_id = t.trade_season - 1
