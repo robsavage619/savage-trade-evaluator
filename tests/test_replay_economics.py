@@ -324,3 +324,18 @@ def test_a_fully_specified_deal_is_priced_to_the_dollar_from_both_sides() -> Non
     assert rec["price"]["band"]["p90"] == pytest.approx(1.1)
     text = page.render(rec)
     assert "$850,000" in text and "would have reset" in text
+
+
+def test_subsequent_war_adds_a_pitchers_hitting_to_his_pitching() -> None:
+    c = duckdb.connect(":memory:")
+    c.execute(
+        "CREATE TABLE bwar_player_seasons AS SELECT * FROM (VALUES "
+        f"({PEREZ.player_id}, 'x', 2024, 'SDP', 2, 'B', 10, -0.1), "
+        f"({PEREZ.player_id}, 'x', 2024, 'SDP', 2, 'P', 10, 1.0)) "
+        "t(mlb_id, name_common, year_id, team_id, stint_id, role, g, war)"
+    )
+    c.execute(
+        f"CREATE TABLE bwar_pitching AS SELECT {PEREZ.player_id} mlb_id, 2024 year_id, "
+        "'SDP' team_id, 10 gs, 20 ra"
+    )
+    assert [r["war"] for r in run.retrospective(c, PEREZ)] == [0.9]

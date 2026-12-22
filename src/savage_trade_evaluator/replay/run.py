@@ -757,17 +757,17 @@ def retrospective(conn: duckdb.DuckDBPyConnection, case: Case) -> list[dict[str,
     q = ",".join(str(i) for i in ids)
     y0 = int(case.deal_date[:4])
     df = conn.execute(
-        f"""SELECT mlb_id, name_common, year_id, team_id, role, g, war FROM bwar_player_seasons
+        f"""SELECT mlb_id, any_value(name_common) AS name_common, year_id, team_id,
+                   MAX(g) AS g, SUM(war) AS war
+            FROM bwar_player_seasons
             WHERE mlb_id IN ({q}) AND year_id BETWEEN {y0} AND {y0 + 2}
-            ORDER BY mlb_id, year_id, stint_id"""
+            GROUP BY mlb_id, year_id, team_id ORDER BY mlb_id, year_id, MIN(stint_id)"""
     ).df()
     pit = conn.execute(
         f"""SELECT mlb_id, year_id, team_id, gs, ra FROM bwar_pitching
             WHERE mlb_id IN ({q}) AND year_id BETWEEN {y0} AND {y0 + 2}"""
     ).df()
     out = []
-    df = df.sort_values("g", ascending=False).drop_duplicates(["mlb_id", "year_id", "team_id"])
-    df = df.sort_values(["mlb_id", "year_id"])
     for r in df.to_dict("records"):
         m = cast(
             pd.DataFrame,
