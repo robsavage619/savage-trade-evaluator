@@ -62,9 +62,9 @@ def _section_staff(rec: dict[str, Any]) -> list[str]:
         f"Forecast RA9 weighs the last three seasons 3-2-1 and a closed {season} club line like "
         f"the latest full season, with {fit['k_ip']:.0f} innings of prior. The prior is the league "
         f"starter mean, {st['league_starter_ra9_prior_season']:.2f}, plus {fit['prior_gap']:.0%} "
-        "of the replacement gap for a pitcher with no history. A closed line exists only for a "
-        "pitcher who made no later appearance for that club, so most of the staff has none and "
-        f"their {season} runs are not in these rates.",
+        "of the replacement gap for a pitcher with no history. A line is closed for a "
+        "player in this deal, or for a pitcher who had already pitched for his next club, so "
+        f"most of the staff has none and their {season} runs are not in these rates.",
         "",
     ]
     if st["slot_vacant"]:

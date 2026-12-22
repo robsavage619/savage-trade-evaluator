@@ -96,8 +96,17 @@ def test_a_later_club_change_moves_nothing_before_the_cutoff(conn) -> None:
 
 def test_only_a_line_finished_before_the_cutoff_enters_the_rate(conn) -> None:
     closed = _inputs(conn)[2]
-    assert set(closed) == {2}  # pitcher 1 went on pitching, so his season total is not dated
-    assert closed[2] == pytest.approx((80.0, 106.0))
+    # Pitcher 2 never pitched for the club again, but nobody knew that on the morning.
+    assert closed == {}
+    hist = pd.DataFrame({"mlb_id": [1], "year_id": [2023], "gs": [30], "g": [30], "ip": [106.0]})
+    # The deal itself ends a traded pitcher's line; pitcher 1's season total still runs past it.
+    assert D.closed_lines(conn, hist, 2024, CUT, (1, 2)) == {2: pytest.approx((80.0, 106.0))}
+    conn.execute(
+        "INSERT INTO retrosheet_game_appearances (team, season, game_id, pitcher_id, is_reliever, "
+        "n_batters_faced, source) VALUES ('MIA', 2024, 'MIA202407280', 'r2', FALSE, 24, 't')"
+    )
+    _line(conn, 2, "MIA", 2, g=9, ra=40)  # already pitching for his next club
+    assert set(D.closed_lines(conn, hist, 2024, CUT)) == {2}
 
 
 def test_innings_and_turns_count_starts_only_and_a_regular_keeps_his_turns(conn) -> None:

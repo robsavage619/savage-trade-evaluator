@@ -216,7 +216,9 @@ def main() -> None:
                     [season],
                 ).fetchall()
             }
-            inp = D.load_season(conn, season, case.deal_date)
+            inp = D.load_season(
+                conn, season, case.deal_date, (case.player_id, *case.surrendered_ids)
+            )
             ctx = pricing_context(mod, case, snap, legs, descs, conn)
             led = run.ledger_block(case, LEDGER, snap)
             st = run.staff_block(conn, case, inp)

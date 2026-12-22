@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import pandas as pd
@@ -25,7 +25,7 @@ def test_a_column_with_no_training_values_is_not_multiplied_by_a_guess(
     train["y"] = rng.normal(size=40)
     fit = v3.fit_v3(train, "y", ("feat_a", "feat_b", "feat_c"))
 
-    synthetic_fit.trace.posterior["beta"][..., 1] = 1000.0  # what a bad guess would do
+    cast(Any, synthetic_fit.trace).posterior["beta"][..., 1] = 1000.0  # what a bad guess would do
     row = pd.DataFrame({"feat_a": [0.5], "feat_b": [np.nan if fill_missing else 50.0]})
     row["feat_c"] = 7.0
     samples = v3.predict(fit, row, multiple_imputation=fill_missing)

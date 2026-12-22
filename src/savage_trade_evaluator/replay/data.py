@@ -20,7 +20,7 @@ from savage_trade_evaluator.replay.staff import RUNS_PER_WIN
 from savage_trade_evaluator.storage import rights_holder
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Collection, Mapping
 
     import duckdb
 
@@ -68,14 +68,19 @@ def load_history(conn: duckdb.DuckDBPyConnection, season: int) -> pd.DataFrame:
 
 
 def closed_lines(
-    conn: duckdb.DuckDBPyConnection, hist: pd.DataFrame, season: int, cutoff: str
+    conn: duckdb.DuckDBPyConnection,
+    hist: pd.DataFrame,
+    season: int,
+    cutoff: str,
+    traded: Collection[int] = (),
 ) -> dict[int, tuple[float, float]]:
     """(runs, innings) on this season's club lines that were complete before ``cutoff``.
 
-    A line is complete when every game on it, and on his earlier lines, is among the appearances
-    dated before the cutoff. bWAR has no innings, but its replacement credit runs at a steady rate
-    per inning in each league, so last season's rate turns credit into innings without reading any
-    later line.
+    A line is complete when he has already pitched for his next club, or when he is one of the
+    ``traded`` players and the deal itself ends it. A pitcher still with his club is left out even
+    if he never pitched for it again: nobody knew that on the morning. bWAR has no innings, but
+    its replacement credit runs at a steady rate per inning in each league, so last season's rate
+    turns credit into innings without reading any later line.
     """
     rows = conn.execute(
         """WITH seen AS (
@@ -89,8 +94,9 @@ def closed_lines(
                FROM bwar_pitching WHERE year_id = $y AND mlb_id IS NOT NULL
            )
            SELECT mlb_id, lg_id, ra, war_rep FROM line JOIN seen USING (mlb_id)
-           WHERE g_through <= n AND war_rep > 0""",
-        {"y": season, "d": cutoff.replace("-", "")},
+           WHERE war_rep > 0
+             AND (g_through < n OR (g_through = n AND list_contains($traded, mlb_id)))""",
+        {"y": season, "d": cutoff.replace("-", ""), "traded": [int(i) for i in traded]},
     ).fetchall()
     one_league = conn.execute(
         """SELECT mlb_id, any_value(lg_id) AS lg, SUM(war_rep) AS rep FROM bwar_pitching
@@ -475,7 +481,9 @@ class Season:
         }
 
 
-def load_season(conn: duckdb.DuckDBPyConnection, season: int, cutoff: str) -> Season:
+def load_season(
+    conn: duckdb.DuckDBPyConnection, season: int, cutoff: str, traded: Collection[int]
+) -> Season:
     """Fit and gather every pitching input dated before ``cutoff``."""
     hist = load_history(conn, season)
     gap = replacement_gap(conn, hist, season - 1)
@@ -487,7 +495,7 @@ def load_season(conn: duckdb.DuckDBPyConnection, season: int, cutoff: str) -> Se
         lg_ra9=league_starter_ra9(hist, season - 1),
         gap=gap,
         fit=fit_shrinkage(hist, season, gap),
-        closed=closed_lines(conn, hist, season, cutoff),
+        closed=closed_lines(conn, hist, season, cutoff, traded),
         starts=starts,
         taken=turns(
             starts, season, cast(pd.Timestamp, pd.Timestamp(cutoff)), _season_days(conn, season)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pandas as pd
 import pytest
@@ -82,7 +82,7 @@ def _build(path: Path, monkeypatch: pytest.MonkeyPatch, bumped: set[int]) -> pd.
     with db.connect(read_only=True) as conn:
         out = conn.execute("SELECT * FROM team_season_features ORDER BY season").df()
     monkeypatch.undo()
-    return out.set_index("season")[WATCHED]
+    return cast(pd.DataFrame, out.set_index("season")[WATCHED])
 
 
 @pytest.mark.parametrize("column", WATCHED)
@@ -91,7 +91,7 @@ def test_a_season_is_described_only_by_seasons_that_ended_before_it(
 ) -> None:
     plain = _build(tmp_path / "a.db", monkeypatch, set())[column]
     later = _build(tmp_path / "b.db", monkeypatch, {s for s in SEASONS if s >= TARGET})[column]
-    assert pd.notna(plain[TARGET])
+    assert bool(pd.Series(plain).notna()[TARGET])
     pd.testing.assert_series_equal(plain.loc[:TARGET], later.loc[:TARGET])
     # What had already happened by then still counts.
     before = _build(tmp_path / "c.db", monkeypatch, {TARGET - 1})[column]
