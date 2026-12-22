@@ -189,9 +189,13 @@ def control_end(
         ).control_through
     signed = [s for s in signings.get(pid, ()) if s[0] < when and s[1] >= first]
     if signed:
-        on, end = max(signed)
-        end = max(end, by_service or 0)
-        return ControlEnd((min(end, horizon),), f"free-agent contract signed {on}")
+        on = max(day for day, _ in signed)
+        said = {last for day, last in signings[pid] if day == on}
+        ends = {min(max(last, first, by_service or 0), horizon) for last in said}
+        basis = f"free-agent contract signed {on}"
+        if len(ends) > 1:
+            basis += ", recorded with conflicting lengths"
+        return ControlEnd(tuple(sorted(ends)), basis)
     if by_service is not None and by_service > first:
         return ControlEnd(
             (min(by_service, horizon),),

@@ -218,3 +218,13 @@ def test_a_rental_score_carries_its_known_bias(monkeypatch) -> None:
     when = date(2024, 7, 30)
     assert "reads high" in structural.score_players([VET], when, {VET: 2024})["known_bias"]
     assert structural.score_players([VET], when, {VET: 2026})["known_bias"] is None
+
+
+def test_two_lengths_for_one_signing_leave_the_end_open(conn) -> None:
+    when, day = date(2017, 7, 27), date(2016, 12, 10)
+
+    def ends(*last: int) -> tuple[int, ...]:
+        return tv.control_end(conn, 1, when, {1: [(day, y) for y in last]}).ends
+
+    assert ends(2018) == ends(2018, 2018) == (2018,)
+    assert ends(2017, 2018) == ends(2018, 2017) == (2017, 2018)
