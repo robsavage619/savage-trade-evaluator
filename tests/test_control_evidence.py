@@ -8,7 +8,12 @@ from pathlib import Path
 import duckdb
 import pytest
 
-from savage_trade_evaluator.rules.control_evidence import classify, cohort_by_year, last_season
+from savage_trade_evaluator.rules.control_evidence import (
+    classify,
+    cohort_by_year,
+    conflicting,
+    last_season,
+)
 
 SNAPSHOT = Path("/Users/robsavage/Documents/Trade-Intelligence/ti-20261216-1/snapshots/trades.db")
 DEAL = date(2015, 7, 20)
@@ -53,7 +58,7 @@ def test_same_day_signings_that_disagree_settle_nothing():
         [(day, 2016), (day, 2015)],
         [(day, 2016), (day, 2018)],
     ):
-        assert classify(1, DEAL, seasons, {1: rows}) == "C"
+        assert classify(1, DEAL, seasons, {1: rows}) == "U" and conflicting(1, DEAL, {1: rows})
     assert classify(1, DEAL, seasons, {1: [older, (day, 2015), (day, 2015)]}) == "E"
 
 
@@ -75,6 +80,6 @@ def test_snapshot_july_denominators_2012_2025():
     ) == (4327, 4316)
     assert sum(o["window_deals"] for o in out.values()) == 907
     assert sum(o["window_mlb_deals"] for o in out.values()) == 660
-    tot = {k: sum(o[k] for o in out.values()) for k in ("legs", "E", "X", "C", "U")}
-    assert tot == {"legs": 1512, "E": 137, "X": 1041, "C": 0, "U": 334}
+    tot = {k: sum(o[k] for o in out.values()) for k in ("legs", "E", "X", "U", "conflicts")}
+    assert tot == {"legs": 1512, "E": 137, "X": 1041, "U": 334, "conflicts": 0}
     assert out[2016]["E"] == 0 and out[2021]["E"] == 24

@@ -9,9 +9,8 @@ Classes use only facts dated before the deal:
   season, so
   the player cannot reach six years by the end of the deal season. A season spent entirely on the
   injured list has no game and would be undercounted.
-* C: unknown because the records conflict: signings on the latest date before the deal disagree on
-  the last season, so neither is taken.
-* U: neither.
+* U: neither, or signings on the latest date before the deal disagree on the last season
+  (:func:`conflicting`), so no length is taken.
 
 Eventual free agency never defines a class. ``declared_fa_after`` exists only for diagnostics
 and is not called by the classifier.
@@ -35,6 +34,18 @@ def last_season(date_signed: date, years: int) -> int:
     return first + years - 1
 
 
+def _last_ends(player_id: int, deal_date: date, signings: Signings) -> set[int]:
+    """Last contract seasons given by the signings on the latest date before the deal."""
+    before = [s for s in signings.get(player_id, ()) if s[0] < deal_date]
+    newest = max((day for day, _ in before), default=None)
+    return {last for day, last in before if day == newest}
+
+
+def conflicting(player_id: int, deal_date: date, signings: Signings) -> bool:
+    """The latest signings before the deal share a date and disagree on the last season."""
+    return len(_last_ends(player_id, deal_date, signings)) > 1
+
+
 def classify(
     player_id: int,
     deal_date: date,
@@ -42,15 +53,11 @@ def classify(
     signings: Signings,
     x_max_prior: int = X_MAX_PRIOR,
 ) -> str:
-    """E, X, C or U for one traded player on ``deal_date``."""
+    """E, X or U for one traded player on ``deal_date``."""
     prior = sum(1 for y in seasons.get(player_id, ()) if y < deal_date.year)
     if prior <= x_max_prior:
         return "X"
-    before = sorted(s for s in signings.get(player_id, ()) if s[0] < deal_date)
-    ends = {last for day, last in before if day == before[-1][0]}
-    if len(ends) > 1:
-        return "C"
-    return "E" if ends == {deal_date.year} else "U"
+    return "E" if _last_ends(player_id, deal_date, signings) == {deal_date.year} else "U"
 
 
 def load_seasons(conn: duckdb.DuckDBPyConnection) -> dict[int, set[int]]:
@@ -91,7 +98,10 @@ def declared_fa_after(conn: duckdb.DuckDBPyConnection, player_id: int, deal_date
 def cohort_by_year(
     conn: duckdb.DuckDBPyConnection, years: range, months: tuple[int, ...] = (7,)
 ) -> dict[int, dict[str, Any]]:
-    """Per-year denominators and E/X/C/U counts for deduplicated MLB-to-MLB legs in ``months``."""
+    """Per-year denominators and E/X/U counts for deduplicated MLB-to-MLB legs in ``months``.
+
+    ``conflicts`` counts legs whose player has disagreeing contract records, whatever his class.
+    """
     mlb = {r[0] for r in conn.execute("SELECT mlb_team_id FROM teams").fetchall()}
     seasons, signings = load_seasons(conn), load_signings(conn)
     events: dict[int, list[tuple[Any, ...]]] = defaultdict(list)
@@ -109,8 +119,8 @@ def cohort_by_year(
             "legs": 0,
             "E": 0,
             "X": 0,
-            "C": 0,
             "U": 0,
+            "conflicts": 0,
         }
         for y in years
     }
@@ -138,4 +148,5 @@ def cohort_by_year(
             if (pid or 0) > 0:
                 o["legs"] += 1
                 o[classify(pid, d, seasons, signings)] += 1
+                o["conflicts"] += conflicting(pid, d, signings)
     return out
