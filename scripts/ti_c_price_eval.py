@@ -42,6 +42,16 @@ def snapshot_id() -> str:
     return h.hexdigest()[:12]
 
 
+def board_season(deal: pd.Series) -> pd.Series:
+    """The newest prospect board certain to have been public on each deal date.
+
+    A board carries no publication date and was fetched years later. None lists that June's
+    draftees, which suggests a preseason list, but a grade could still have been revised after a
+    July trade. Only a board from a finished year is certainly earlier.
+    """
+    return deal.dt.year - 1
+
+
 def load() -> pd.DataFrame:
     """All legs with features, labels, prospect grade and salary, nothing filtered."""
     with db.connect(read_only=True) as conn:
@@ -50,12 +60,7 @@ def load() -> pd.DataFrame:
         feats = ti_forecast.leg_features(legs, conn, horizon=H)
         keep = ["trade_event_id", "leg_index"] + [c for c in feats.columns if c not in legs.columns]
         d = legs.merge(feats[keep], on=["trade_event_id", "leg_index"], how="left")
-        month = d["date"].dt.month
-        d["board_season"] = np.where(
-            month >= 11,
-            d["trade_season"],
-            np.where(month >= 4, d["trade_season"], d["trade_season"] - 1),
-        )
+        d["board_season"] = board_season(d["date"])
         conn.register(
             "ti_p_in",
             d[["trade_event_id", "leg_index", "mlb_player_id", "board_season", "first_season"]],
@@ -134,7 +139,7 @@ def deals_for_year(
             ah = acq[acq["has_hist"]]
             flags = [
                 "control_proxy_service_years_only",
-                "fv_board_vintage_unverified",
+                "fv_from_prior_year_board",
                 "three_term_value_terms_2_3_unavailable",
             ]
             reason = None

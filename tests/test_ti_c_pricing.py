@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import importlib.util
 from datetime import date
+from pathlib import Path
 from typing import cast
 
 import duckdb
@@ -13,6 +15,7 @@ from savage_trade_evaluator.modeling import ti_eval, ti_forecast, ti_labels, ti_
 from savage_trade_evaluator.modeling.metrics import crps_empirical
 
 AAA, BBB = 101, 102
+SCRIPT = Path(__file__).parents[1] / "scripts" / "ti_c_price_eval.py"
 
 
 def _conn() -> duckdb.DuckDBPyConnection:
@@ -207,3 +210,12 @@ def test_deadline_gap_uses_the_seasons_dated_deadline() -> None:
 
 def test_deadline_outside_the_mapping_falls_back_to_july_31_and_is_flagged() -> None:
     assert ti_price.deadline_for(1999) == (pd.Timestamp("1999-07-31"), True)
+
+
+def test_a_prospect_grade_is_never_from_the_year_of_the_deal() -> None:
+    spec = importlib.util.spec_from_file_location("price_eval", SCRIPT)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    deals = pd.Series(pd.to_datetime(["2013-01-10", "2013-07-30", "2013-12-10"]))
+    assert mod.board_season(deals).tolist() == [2012, 2012, 2012]
