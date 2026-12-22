@@ -63,6 +63,7 @@ from savage_trade_evaluator.modeling import (
 )
 from savage_trade_evaluator.modeling import v3 as v3_module
 from savage_trade_evaluator.modeling.v2 import backtest as v2_backtest
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.storage import db, outcome_views, schemas, teams, trade_views
 
 app = typer.Typer(no_args_is_help=True, help="Savage Trade Evaluator CLI.")
@@ -951,7 +952,7 @@ def _v2_validate_outcome(outcome: str) -> None:
 def v2_fit(
     outcome: str = typer.Option(..., help=f"One of: {', '.join(V2_OUTCOMES)}."),
     train_end: int = typer.Option(2020, help="Last season included in training."),
-    test_end: int = typer.Option(2024, help="Last test season."),
+    test_end: int = typer.Option(LAST_OPEN_SEASON, help="Last test season."),
     minimum_features_present: int = typer.Option(5, help="Min non-null features per row."),
 ) -> None:
     """Fit + backtest a single V2 outcome and print the report."""
@@ -970,7 +971,7 @@ def v2_fit(
 def v2_backtest_all(
     outcome: str = typer.Option("all", help="'all' or a specific outcome name."),
     train_end: int = typer.Option(2020, help="Last season included in training."),
-    test_end: int = typer.Option(2024, help="Last test season."),
+    test_end: int = typer.Option(LAST_OPEN_SEASON, help="Last test season."),
     minimum_features_present: int = typer.Option(5, help="Min non-null features per row."),
 ) -> None:
     """Run the V2 backtest across one or all outcomes; print summary table."""
@@ -1018,7 +1019,7 @@ def v2_predict(
     trade_id: int = typer.Option(..., help="trade_event_id to predict for."),
     receiver: str = typer.Option(..., help="Receiver team bref code (e.g. 'HOU')."),
     outcome: str = typer.Option(..., help=f"One of: {', '.join(V2_OUTCOMES)}."),
-    train_end: int = typer.Option(2024, help="Last season included in the fit."),
+    train_end: int = typer.Option(LAST_OPEN_SEASON, help="Last season included in the fit."),
     minimum_features_present: int = typer.Option(5, help="Min non-null features per row."),
 ) -> None:
     """Posterior prediction for one (trade_event_id, receiver) under a fitted V2 model."""
@@ -1078,7 +1079,7 @@ def v2_predict(
 def v3_fit(
     outcome: str = typer.Option(..., help=f"One of: {', '.join(V2_OUTCOMES)}."),
     train_end: int = typer.Option(2020, help="Last training season."),
-    test_end: int = typer.Option(2024, help="Last test season."),
+    test_end: int = typer.Option(LAST_OPEN_SEASON, help="Last test season."),
 ) -> None:
     """Fit + backtest one V3 outcome and print the report."""
     configure_logging()
@@ -1095,7 +1096,7 @@ def v3_fit(
 def v3_backtest_all(
     outcome: str = typer.Option("all", help="'all' or a specific outcome name."),
     train_end: int = typer.Option(2020, help="Last training season."),
-    test_end: int = typer.Option(2024, help="Last test season."),
+    test_end: int = typer.Option(LAST_OPEN_SEASON, help="Last test season."),
 ) -> None:
     """Run V3 backtest across one or all outcomes; print summary table."""
     configure_logging()
@@ -1166,7 +1167,7 @@ def report_backtest(
         True, "--open/--no-open", help="Open in browser after generating."
     ),
     train_end: int = typer.Option(2020, "--train-end", help="Last training season."),
-    test_end: int = typer.Option(2024, "--test-end", help="Last test season."),
+    test_end: int = typer.Option(LAST_OPEN_SEASON, "--test-end", help="Last test season."),
 ) -> None:
     """Fit V3 across outcomes; emit a calibration + feature-credibility report (slow — MCMC)."""
     configure_logging()

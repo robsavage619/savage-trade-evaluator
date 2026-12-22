@@ -11,6 +11,7 @@ import plotly.offline as plo
 
 from savage_trade_evaluator.analysis import org_quality, sell_high
 from savage_trade_evaluator.modeling import v3 as v3_module
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.reports import charts
 
 logger = logging.getLogger(__name__)
@@ -105,7 +106,7 @@ def build_backtest_report(
     outcomes: list[str] | None = None,
     out_path: Path | None = None,
     train_end: int = 2020,
-    test_end: int = 2024,
+    test_end: int = LAST_OPEN_SEASON,
 ) -> Path:
     """Generate the V3 backtest HTML report (runs MCMC — slow).
 
