@@ -21,12 +21,13 @@ def _conn() -> duckdb.DuckDBPyConnection:
         """CREATE TABLE trade_player_unified (trade_event_id BIGINT, leg_index INT, date DATE,
         trade_season INT, mlb_player_id INT, player_name VARCHAR, from_team_id INT,
         from_team_bref VARCHAR, from_team_name VARCHAR, to_team_id INT, to_team_bref VARCHAR,
-        to_team_name VARCHAR, description VARCHAR)"""
+        to_team_name VARCHAR, description VARCHAR, from_org_id INT, to_org_id INT)"""
     )
     c.execute(
         """CREATE TABLE transactions (transaction_id BIGINT, leg_index INT, date DATE,
-        type_code VARCHAR, from_team_id INT, to_team_id INT, player_id INT)"""
+        type_code VARCHAR, from_team_id INT, to_team_id INT, player_id INT, season INT)"""
     )
+    c.execute("CREATE TABLE affiliate_parents (season INT, team_id INT, parent_id INT)")
     c.execute(
         """CREATE TABLE bwar_player_seasons (role VARCHAR, mlb_id INT, year_id INT,
         team_id VARCHAR, war DOUBLE, g INT)"""
@@ -42,10 +43,12 @@ def _conn() -> duckdb.DuckDBPyConnection:
     ]
     for e, i, d, s, p, f, fb, t, tb, desc in legs:
         c.execute(
-            "INSERT INTO trade_player_unified VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            [e, i, d, s, p, f"P{p}", f, fb, fb, t, tb, tb, desc],
+            "INSERT INTO trade_player_unified VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [e, i, d, s, p, f"P{p}", f, fb, fb, t, tb, tb, desc, f, t],
         )
-    c.execute("INSERT INTO transactions VALUES (2, 0, '2016-08-01', 'TR', ?, ?, 1)", [AAA, BBB])
+    c.execute(
+        "INSERT INTO transactions VALUES (2, 0, '2016-08-01', 'TR', ?, ?, 1, 2016)", [AAA, BBB]
+    )
     bw = [
         (1, 2015, "AAA", 2.0, 100),
         (1, 2016, "AAA", 1.0, 80),

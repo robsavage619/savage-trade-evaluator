@@ -26,37 +26,93 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from savage_trade_evaluator.storage import affiliate_parent
+
 if TYPE_CHECKING:
     import duckdb
 
 
 VIEW_STATEMENTS: tuple[str, ...] = (
+    # Every player leg of the feed's trades, with each end resolved to an MLB organization. The feed
+    # files many legs under a farm club's id, and often files one deal twice: once for the MLB clubs
+    # and once for the affiliates, or once per source. ``excluded`` says why a leg is not a trade of
+    # its own; trade_player_unified drops those, and counting it here shows what was dropped.
+    """
+    CREATE OR REPLACE VIEW trade_player_legs AS
+    WITH resolved AS (
+        SELECT
+            tm.*,
+            COALESCE(f.mlb_team_id, fp.parent_id) AS from_org_id,
+            COALESCE(t.mlb_team_id, tp.parent_id) AS to_org_id,
+            CASE
+                WHEN t.mlb_team_id IS NOT NULL THEN 'mlb'
+                WHEN tp.parent_id IS NOT NULL THEN 'affiliate'
+                WHEN tm.season IN (
+                    SELECT season FROM affiliate_parents WHERE basis = 'official'
+                ) THEN 'not an MLB organization'
+                ELSE 'parent unknown'
+            END AS receiver_basis,
+            (f.mlb_team_id IS NULL OR t.mlb_team_id IS NULL)::INTEGER AS farm_level
+        FROM trade_movements tm
+        LEFT JOIN teams f ON f.mlb_team_id = tm.from_team_id
+        LEFT JOIN teams t ON t.mlb_team_id = tm.to_team_id
+        LEFT JOIN affiliate_parents fp
+            ON fp.season = tm.season AND fp.team_id = tm.from_team_id
+        LEFT JOIN affiliate_parents tp
+            ON tp.season = tm.season AND tp.team_id = tm.to_team_id
+    ),
+    twins AS (
+        SELECT DISTINCT b.trade_event_id, b.leg_index
+        FROM resolved a
+        JOIN resolved b
+            ON a.player_id = b.player_id
+            AND a.from_org_id = b.from_org_id
+            AND a.to_org_id = b.to_org_id
+            AND abs(a.date - b.date) <= 3
+            AND (a.farm_level, a.trade_event_id, a.leg_index)
+                < (b.farm_level, b.trade_event_id, b.leg_index)
+    )
+    SELECT
+        r.*,
+        CASE
+            WHEN r.player_id <= 0 THEN 'cash or a player to be named'
+            WHEN w.leg_index IS NOT NULL THEN 'second row for the same move'
+        END AS excluded
+    FROM resolved r
+    LEFT JOIN twins w USING (trade_event_id, leg_index)
+    """,
     """
     CREATE OR REPLACE VIEW trade_player_unified AS
     SELECT
-        tm.trade_event_id,
-        tm.leg_index,
-        tm.date,
-        tm.season AS trade_season,
-        tm.player_id AS mlb_player_id,
-        tm.player_name,
-        tm.from_team_id,
-        from_team.bref_code AS from_team_bref,
-        tm.from_team_name,
-        tm.to_team_id,
-        to_team.bref_code AS to_team_bref,
-        tm.to_team_name,
-        tm.description
-    FROM trade_movements tm
-    LEFT JOIN teams AS from_team ON tm.from_team_id = from_team.mlb_team_id
-    LEFT JOIN teams AS to_team   ON tm.to_team_id   = to_team.mlb_team_id
+        l.trade_event_id,
+        l.leg_index,
+        l.date,
+        l.season AS trade_season,
+        l.player_id AS mlb_player_id,
+        l.player_name,
+        l.from_team_id,
+        from_org.bref_code AS from_team_bref,
+        l.from_team_name,
+        l.to_team_id,
+        to_org.bref_code AS to_team_bref,
+        l.to_team_name,
+        l.description,
+        l.from_org_id,
+        l.to_org_id,
+        l.receiver_basis
+    FROM trade_player_legs l
+    LEFT JOIN teams AS from_org ON l.from_org_id = from_org.mlb_team_id
+    LEFT JOIN teams AS to_org   ON l.to_org_id   = to_org.mlb_team_id
+    WHERE l.excluded IS NULL
     """,
+    # ``team_id`` is the franchise's present code, the one ``teams`` and every trade view use, so a
+    # 2010 Florida season joins to Miami. ``team_code`` is what bWAR printed that year.
     """
     CREATE OR REPLACE VIEW bwar_player_seasons AS
     SELECT
         'B' AS role,
         mlb_id, bref_id, name_common,
-        year_id, team_id, stint_id, lg_id,
+        year_id, COALESCE(m.bref_code, b.team_id) AS team_id, stint_id, lg_id,
         g,
         pa,
         salary,
@@ -65,13 +121,16 @@ VIEW_STATEMENTS: tuple[str, ...] = (
         waa,
         runs_above_avg,
         runs_above_avg_off,
-        runs_above_avg_def
-    FROM bwar_batting
+        runs_above_avg_def,
+        b.team_id AS team_code
+    FROM bwar_batting b
+    LEFT JOIN team_aliases a ON a.bref_code = b.team_id
+    LEFT JOIN teams m ON m.mlb_team_id = a.mlb_team_id
     UNION ALL
     SELECT
         'P' AS role,
         mlb_id, bref_id, name_common,
-        year_id, team_id, stint_id, lg_id,
+        year_id, COALESCE(m.bref_code, b.team_id) AS team_id, stint_id, lg_id,
         g,
         NULL::INTEGER AS pa,
         salary,
@@ -80,8 +139,11 @@ VIEW_STATEMENTS: tuple[str, ...] = (
         waa,
         NULL::DOUBLE AS runs_above_avg,
         NULL::DOUBLE AS runs_above_avg_off,
-        NULL::DOUBLE AS runs_above_avg_def
-    FROM bwar_pitching
+        NULL::DOUBLE AS runs_above_avg_def,
+        b.team_id AS team_code
+    FROM bwar_pitching b
+    LEFT JOIN team_aliases a ON a.bref_code = b.team_id
+    LEFT JOIN teams m ON m.mlb_team_id = a.mlb_team_id
     """,
     """
     CREATE OR REPLACE VIEW trade_player_war_window AS
@@ -939,12 +1001,14 @@ VIEW_STATEMENTS: tuple[str, ...] = (
             tpu.to_team_bref AS receiver_bref,
             COALESCE(bb.war, bp.war, 0.0) AS origin_ytd_war
         FROM trade_player_unified tpu
-        LEFT JOIN bwar_batting bb
-            ON bb.mlb_id   = tpu.mlb_player_id
+        LEFT JOIN bwar_player_seasons bb
+            ON bb.role = 'B'
+            AND bb.mlb_id   = tpu.mlb_player_id
             AND bb.year_ID  = tpu.trade_season
             AND bb.team_ID  = tpu.from_team_bref
-        LEFT JOIN bwar_pitching bp
-            ON bp.mlb_id   = tpu.mlb_player_id
+        LEFT JOIN bwar_player_seasons bp
+            ON bp.role = 'P'
+            AND bp.mlb_id   = tpu.mlb_player_id
             AND bp.year_ID  = tpu.trade_season
             AND bp.team_ID  = tpu.from_team_bref
         WHERE tpu.to_team_bref  IS NOT NULL
@@ -1285,5 +1349,6 @@ def create_all(conn: duckdb.DuckDBPyConnection) -> None:
             bwar_pitching, teams, trade_movements, chadwick_register, and
             prospect_rankings to already exist.
     """
+    affiliate_parent.store(conn)
     for stmt in VIEW_STATEMENTS:
         conn.execute(stmt)

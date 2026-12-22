@@ -1,19 +1,25 @@
-"""Affiliate-to-parent club map for the pre-2012 trade feed.
+"""Which MLB club owned a minor-league club in a season.
 
-Through 2011 the feed records minor-league companion legs under the affiliate's own team id, and the
-snapshot has no parent column. The map here is learned from existing tables: the 40-man club of
-players who have a minor-league line for an affiliate that season. The official MLB teams endpoint
-(``parentOrgId``) is the test oracle, not a runtime input.
+The trade feed files many legs under the affiliate's own team id and never names its parent. Two
+sources answer that. The official list (``parentOrgId`` from the MLB teams endpoint) is copied from
+the Padres store by :func:`import_official`; for a season it covers it is the whole answer, so a
+team missing from it belonged to no MLB club. Other seasons are learned from this store: the 40-man
+club of players with a minor-league line for the affiliate. The learned map finds about a third of
+affiliates and was right for all 300 it named in 2010 to 2013.
 """
 
 from __future__ import annotations
 
+import logging
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
+from pathlib import Path
 from typing import Any
 
 import duckdb
+
+logger = logging.getLogger(__name__)
 
 ParentMap = dict[tuple[int, int], int]
 Leg = tuple[Any, ...]  # date, from, to, player_id, name
@@ -34,7 +40,9 @@ _VOTES_SQL = """
 def learn_parent_map(
     conn: duckdb.DuckDBPyConnection, min_players: int = MIN_PLAYERS, min_share: float = MIN_SHARE
 ) -> ParentMap:
-    """(season, affiliate id) to parent club id, only where the vote is large and lopsided."""
+    """(season, affiliate id) to parent club id: the official list, else a lopsided vote."""
+    official = _official(conn)
+    listed = {season for season, _ in official}
     votes: dict[tuple[int, int], Counter[int]] = defaultdict(Counter)
     for season, aff, parent, n in conn.execute(_VOTES_SQL).fetchall():
         votes[(season, aff)][parent] += n
@@ -44,7 +52,63 @@ def learn_parent_map(
         total = sum(cnt.values())
         if total >= min_players and top / total >= min_share:
             out[key] = parent
-    return out
+    return {k: v for k, v in out.items() if k[0] not in listed} | official
+
+
+def _official(conn: duckdb.DuckDBPyConnection) -> ParentMap:
+    if not conn.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_name = 'affiliate_parents'"
+    ).fetchone():
+        return {}
+    rows = conn.execute(
+        "SELECT season, team_id, parent_id FROM affiliate_parents WHERE basis = 'official'"
+    ).fetchall()
+    return {(season, team): parent for season, team, parent in rows}
+
+
+def import_official(conn: duckdb.DuckDBPyConnection, padres_db: Path) -> int:
+    """Copy the official affiliate list from a Padres store's ``milb_clubs``, then :func:`store`.
+
+    Args:
+        conn: Writable Trade Lab connection.
+        padres_db: Padres DuckDB file, attached read-only.
+
+    Returns:
+        Affiliate-seasons copied.
+    """
+    with duckdb.connect(str(padres_db), read_only=True) as src:
+        rows = src.execute(
+            "SELECT season, team_id, parent_org_id, 'official' FROM milb_clubs "
+            "WHERE affiliated AND parent_org_id IS NOT NULL"
+        ).fetchall()
+    if not rows:
+        raise ValueError(f"{padres_db} holds no affiliated clubs")
+    conn.execute("DELETE FROM affiliate_parents")
+    conn.executemany("INSERT INTO affiliate_parents VALUES (?, ?, ?, ?)", rows)
+    store(conn)
+    return len(rows)
+
+
+def store(conn: duckdb.DuckDBPyConnection) -> None:
+    """Refresh ``affiliate_parents`` for the seasons the official list does not cover."""
+    official = _official(conn)
+    listed = {season for season, _ in official}
+    pmap = learn_parent_map(conn)
+    mlb = {r[0] for r in conn.execute("SELECT mlb_team_id FROM teams").fetchall()}
+    seen = conn.execute(
+        "SELECT DISTINCT season, unnest([from_team_id, to_team_id]) FROM transactions"
+    ).fetchall()
+    rows = []
+    for season, team in seen:
+        if team is None or team in mlb or season in listed:
+            continue
+        parent = club_of(pmap, mlb, season, team)
+        if parent is not None:
+            basis = "40-man vote" if (season, team) in pmap else "adjacent season"
+            rows.append((season, team, parent, basis))
+    conn.execute("DELETE FROM affiliate_parents WHERE basis <> 'official'")
+    if rows:
+        conn.executemany("INSERT INTO affiliate_parents VALUES (?, ?, ?, ?)", rows)
 
 
 def club_of(
@@ -125,3 +189,17 @@ def mapped_deals_by_year(
         o["mapped_raw"] += deal_mapped(legs, d0.year, pmap, mlb, repair=False)
         o["mapped_repaired"] += deal_mapped(legs, d0.year, pmap, mlb)
     return out
+
+
+if __name__ == "__main__":
+    import sys
+
+    from savage_trade_evaluator.storage import db
+
+    logging.basicConfig(level=logging.INFO)
+    if len(sys.argv) != 2:
+        raise SystemExit(
+            "usage: python -m savage_trade_evaluator.storage.affiliate_parent PADRES.db"
+        )
+    with db.connect() as trade_conn:
+        logger.info("%d affiliate-seasons copied", import_official(trade_conn, Path(sys.argv[1])))

@@ -57,6 +57,16 @@ DDL_STATEMENTS: tuple[str, ...] = (
         PRIMARY KEY (transaction_id, leg_index)
     )
     """,
+    # Which MLB club owned each minor-league club, by season. Filled by affiliate_parent.store.
+    """
+    CREATE TABLE IF NOT EXISTS affiliate_parents (
+        season INTEGER NOT NULL,
+        team_id INTEGER NOT NULL,
+        parent_id INTEGER NOT NULL,
+        basis VARCHAR NOT NULL,
+        PRIMARY KEY (season, team_id)
+    )
+    """,
     # A feed row's earlier wordings, written when a full season reload changes or drops it.
     # Additive, so SCHEMA_VERSION stays: a bump would throw away every cached model fit.
     """

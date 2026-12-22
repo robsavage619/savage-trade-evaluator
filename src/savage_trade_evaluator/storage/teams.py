@@ -56,6 +56,8 @@ HISTORICAL_BREF_ALIASES: dict[str, int] = {
     "MON": 120,  # Montreal Expos (rebranded Washington 2005)
     "TBD": 139,  # Tampa Bay Devil Rays (rebranded Rays 2008)
     "ANA": 108,  # Anaheim Angels (rebranded Los Angeles Angels 2005)
+    "CAL": 108,  # California Angels (rebranded Anaheim 1997)
+    "ATH": 133,  # Athletics from 2025; ``teams.bref_code`` keeps OAK
 }
 
 

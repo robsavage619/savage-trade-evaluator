@@ -30,12 +30,11 @@ if TYPE_CHECKING:
 
 HORIZON = 5
 FIRST_SEASON = 2010
-# bWAR codes the Athletics as ATH from 2025; teams.bref_code keeps OAK.
-_TEAM_NORM = "CASE WHEN b.team_id = 'ATH' THEN 'OAK' ELSE b.team_id END"
 
 _LEGS_SQL = """
 SELECT t.trade_event_id, t.leg_index, t.date, t.trade_season, t.mlb_player_id,
-       t.from_team_id, t.from_team_bref, t.to_team_id, t.to_team_bref,
+       COALESCE(t.from_org_id, t.from_team_id) AS from_team_id, t.from_team_bref,
+       COALESCE(t.to_org_id, t.to_team_id) AS to_team_id, t.to_team_bref,
        t.description
 FROM trade_player_unified t
 WHERE t.mlb_player_id IS NOT NULL AND t.trade_season >= ?
@@ -97,8 +96,14 @@ def build_legs(conn: duckdb.DuckDBPyConnection, start_season: int = FIRST_SEASON
             FROM ti_legs l
             JOIN transactions x
               ON x.player_id = l.mlb_player_id
-             AND ((x.type_code IN ('TR', 'CLW') AND x.from_team_id = l.to_team_id)
-               OR (x.type_code IN ('REL', 'DFA') AND x.to_team_id = l.to_team_id))
+            LEFT JOIN affiliate_parents fp
+              ON fp.season = x.season AND fp.team_id = x.from_team_id
+            LEFT JOIN affiliate_parents tp
+              ON tp.season = x.season AND tp.team_id = x.to_team_id
+            WHERE ((x.type_code IN ('TR', 'CLW')
+                    AND COALESCE(fp.parent_id, x.from_team_id) = l.to_team_id)
+               OR (x.type_code IN ('REL', 'DFA')
+                    AND COALESCE(tp.parent_id, x.to_team_id) = l.to_team_id))
              AND x.transaction_id <> l.trade_event_id
              AND x.date >= l.date
             GROUP BY 1, 2
@@ -162,7 +167,7 @@ def add_labels(
             JOIN bwar_player_seasons b
               ON b.mlb_id = l.mlb_player_id
              AND b.year_id BETWEEN l.trade_season AND l.trade_season + {int(horizon)}
-             AND {_TEAM_NORM} = l.to_team_bref
+             AND b.team_id = l.to_team_bref
             GROUP BY 1, 2, 3
             """
         ).df()

@@ -232,8 +232,7 @@ def build_captured_war(
             LEFT JOIN bwar_player_seasons b
                 ON b.mlb_id = t.mlb_player_id
                 AND b.year_id BETWEEN t.trade_season AND t.trade_season + {int(last_year)}
-                -- bWAR codes the Athletics as ATH from 2025; teams.bref_code keeps OAK.
-                AND CASE WHEN b.team_id = 'ATH' THEN 'OAK' ELSE b.team_id END = t.to_team_bref
+                AND b.team_id = t.to_team_bref
             WHERE t.to_team_bref IS NOT NULL
                 AND t.trade_season BETWEEN {int(start_season)} AND {int(end_season)}
             GROUP BY t.trade_event_id, t.to_team_bref, t.trade_season
