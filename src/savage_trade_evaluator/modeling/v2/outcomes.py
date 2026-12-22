@@ -19,7 +19,19 @@ from typing import cast
 
 import pandas as pd
 
+from savage_trade_evaluator.modeling.bench import TRADE_SEAL_FROM
 from savage_trade_evaluator.storage import db
+
+LAST_OPEN_SEASON = TRADE_SEAL_FROM - 1
+
+
+def _refuse_sealed(end_season: int) -> None:
+    """Stop before any outcome of a sealed trade is read (docs/EXPERIMENT_PROTOCOL.md)."""
+    if end_season > LAST_OPEN_SEASON:
+        raise ValueError(
+            f"outcomes of {TRADE_SEAL_FROM}+ trades are sealed; asked for trades to {end_season}"
+        )
+
 
 # Hand-curated league $/WAR per season. Fallback only — preferred path is
 # the empirical curve from compute_empirical_dollar_per_war() below, which
@@ -204,7 +216,7 @@ def build_outcomes_windowed(
 
 
 def build_captured_war(
-    start_season: int = 1990, end_season: int = 2024, last_year: int = 5
+    start_season: int = 1990, end_season: int = LAST_OPEN_SEASON, last_year: int = 5
 ) -> pd.DataFrame:
     """WAR the acquired players earned for the receiving club, T through T+last_year.
 
@@ -219,7 +231,11 @@ def build_captured_war(
     Returns:
         DataFrame keyed on (trade_event_id, receiver_bref, trade_season) with
         ``captured_war``; sides whose players never appeared for the club get 0.
+
+    Raises:
+        ValueError: If ``end_season`` reaches a sealed trade season.
     """
+    _refuse_sealed(end_season)
     with db.connect(read_only=True) as conn:
         df = conn.execute(
             f"""
@@ -241,12 +257,16 @@ def build_captured_war(
     return cast("pd.DataFrame", df)
 
 
-def build_outcomes(start_season: int = 1990, end_season: int = 2024) -> pd.DataFrame:
+def build_outcomes(start_season: int = 1990, end_season: int = LAST_OPEN_SEASON) -> pd.DataFrame:
     """Build the four-outcome target matrix.
 
     Returns a DataFrame keyed on (trade_event_id, receiver_bref) with columns:
     xwoba_delta, kpct_delta, war_delta, dollar_surplus.
+
+    Raises:
+        ValueError: If ``end_season`` reaches a sealed trade season.
     """
+    _refuse_sealed(end_season)
     dollar_per_war = compute_empirical_dollar_per_war()
     values_clause = ", ".join(f"({y}, {v})" for y, v in dollar_per_war.items())
 
@@ -338,13 +358,17 @@ def build_outcomes(start_season: int = 1990, end_season: int = 2024) -> pd.DataF
     )
 
 
-def build_outcomes_fg(start_season: int = 2010, end_season: int = 2024) -> pd.DataFrame:
+def build_outcomes_fg(start_season: int = 2010, end_season: int = LAST_OPEN_SEASON) -> pd.DataFrame:
     """FanGraphs-based outcome metrics for the metric-agnostic validation.
 
     Returns DataFrame keyed on (trade_event_id, receiver_bref) with:
     wrc_delta, fip_delta, xfip_delta, siera_delta.
     FG era: 2010+. NULL for pre-2010 trades or players without FG coverage.
+
+    Raises:
+        ValueError: If ``end_season`` reaches a sealed trade season.
     """
+    _refuse_sealed(end_season)
     with db.connect(read_only=True) as conn:
         df = conn.execute(
             f"""
