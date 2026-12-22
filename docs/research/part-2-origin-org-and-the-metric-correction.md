@@ -234,6 +234,8 @@ Files: `scripts/origin_org_age_conditioned.py`.
 
 ## [2026-05-16] R-14: Analytics-leader-cluster feature. Null predictive contribution, redundant with team-cluster intercepts
 
+> **Correction (2026-12-21):** the origin-club score was chosen from trade outcomes, so it has left the models.
+
 **Question (plain English).** R-12/13 found that trades acquiring players FROM HOU/CLE behave differently than trades acquiring FROM LAD/TBR/SDP/BOS. We encoded this as a numeric feature per trade-event-per-receiver: +1 if from HOU/CLE on average, -1 if from LAD/TBR/SDP/BOS, 0 otherwise. Does adding this feature to the context-aware Bayesian model improve out-of-time CRPS?
 
 **Setup.** Added `trade_origin_dev_cluster` view and joined into `trade_with_context` as `receiver_acquired_from_dev_cluster_score`. Added to FEATURE_COLUMNS. Matched-subset ablation: 10-feat vs 9-feat (without cluster score) on 763 rows, 364 train / 399 test.

@@ -20,7 +20,7 @@ never a per-question choice.
 | Folds | Expanding window, test seasons 2014, 2015, 2016, 2017, training on trade seasons from 2010 up to the test season. Same as r65/r66. |
 | Known leak | Training sides' T..T+5 windows overlap the test seasons' calendar years. A T+5 target cannot be embargoed before 2018; results are read with that caveat. |
 | Test budget | 20 scored fold tests per calendar year, across all questions. A failed or crashed run still counts. |
-| Fold bar | Per-test alpha = 0.05 / 20 = 0.0025, so the one-sided interval on the pooled gain must clear zero at that level, and the spec must improve at least 3 of the 4 folds. |
+| Fold bar | Per-test alpha = 0.05 / 20 = 0.0025, so the one-sided interval on the pooled gain must clear zero at that level, and the spec must improve at least 3 of the 4 folds. The cutoff is a one-sided t, with degrees of freedom set by how unevenly the clusters move the gain, and the error is the larger of the cluster bootstrap and the leave-one-cluster-out error. A question resting on 8 or fewer clusters can hardly pass: 9 of 150 simulated runs did at a true effect of one cluster SD. |
 | 2018-2021 holdout | Already used (scored twice). Reported, never confirming. No question may spend it. |
 | Confirmation | Sealed cohorts only: trade sides from 2022 on (first readable after the 2027 season), mover-seasons from 2026 on for the bench. Opened by Rob once a year; one look per question. |
 | Seal scope | The trade seal covers the players, not just the target (Rob, 2026-11-29): any season inside the T..T+5 window of a 2022+ trade side is left out of every bench too (`bench.TRADE_SEAL_FROM`). |
@@ -232,27 +232,35 @@ and are **not confirmed** under this protocol until R-57 walk-forward validation
 **war_delta** (claimed credible, must re-validate):
 - `receiver_acquired_player_quality`
 - `receiver_acquired_player_avg_war_trajectory`
-- `receiver_dev_fit_pitching`
-- `receiver_dev_fit_hitting`
-- `receiver_org_pitcher_k_jump_3yr`
-- `receiver_org_hitter_xwoba_jump_3yr`
+- `receiver_dev_fit_pitching`: **withdrawn** (a)
+- `receiver_dev_fit_hitting`: **withdrawn** (a)
+- `receiver_org_pitcher_k_jump_3yr`: **withdrawn** (a)
+- `receiver_org_hitter_xwoba_jump_3yr`: **withdrawn** (a)
 - `receiver_total_payroll`
-- `receiver_tech_adoption_lead_years`
-- `receiver_alumni_network_score`
+- `receiver_tech_adoption_lead_years`: **withdrawn** (b)
+- `receiver_alumni_network_score`: **withdrawn** (b)
 - `receiver_acquired_milb_hit_quality`
 
 **kpct_delta** (claimed credible, likely exploratory given n=77 test):
 - `receiver_acquired_pitcher_k_trajectory`
-- `receiver_alumni_network_score`
-- `receiver_tech_adoption_lead_years`
+- `receiver_alumni_network_score`: **withdrawn** (b)
+- `receiver_tech_adoption_lead_years`: **withdrawn** (b)
 
 **xwoba_delta** (claimed credible, must re-validate):
 - `receiver_acquired_player_quality`
-- `receiver_tech_adoption_lead_years`
-- `receiver_platoon_woba_diff`
-- `receiver_org_hitter_xwoba_jump_3yr`
+- `receiver_tech_adoption_lead_years`: **withdrawn** (b)
+- `receiver_platoon_woba_diff`: **withdrawn** (a)
+- `receiver_org_hitter_xwoba_jump_3yr`: **withdrawn** (a)
 
-Status changes to **CONFIRMED** or **EXPLORATORY** when R-57 completes.
+Withdrawn on 2026-12-21, so R-57 cannot confirm them as they stood:
+
+- (a) The column held the season being predicted (fixed in `bfb6ca7`).
+- (b) The column came from sources published after the trades. It has left the models (`16142a0`).
+
+Any live trade score printed before `16142a0` used features that did not match the model's training
+data. Production fits are now v3.3. A cached v3.2 fit is refused and must be retrained.
+
+For the claims still standing, status changes to **CONFIRMED** or **EXPLORATORY** when R-57 completes.
 
 ---
 
