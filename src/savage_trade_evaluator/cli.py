@@ -1444,7 +1444,10 @@ def score_trade(
         typer.echo(f"  {label:<17}  {mean_s:>8}  {p5_s:>9}  {p95_s:>9}  {p_pos:>5.0%}")
         if o.get("known_bias"):
             typer.echo(f"    ^ {o['known_bias']}")
-        if c := o.get("under_control"):
+        c = o.get("under_control")
+        if c and "mean" not in c:
+            typer.echo(f"    candidate *: {c['note']}")
+        elif c:
             candidate = c["note"]
             low, high = c["p5"], c["p95"]
             typer.echo(

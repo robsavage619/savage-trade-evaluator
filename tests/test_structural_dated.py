@@ -13,7 +13,7 @@ from savage_trade_evaluator.rules import trade_validity as tv
 from savage_trade_evaluator.storage import db, outcome_views, schemas, teams, trade_views
 
 WHEN = date(2006, 7, 30)
-STAR, MATE = 20048, 20037  # debuts in 2004 and 2003
+SOLID, MATE, STAR = 20040, 20032, 20037  # about 1.4, 1.7 and 7.4 WAR a year
 CAREER = 8
 
 
@@ -73,7 +73,7 @@ def _forget() -> None:
 
 def _score(through: int = 2006) -> dict:
     _forget()
-    out = structural.score_players([STAR], WHEN, {STAR: through})
+    out = structural.score_players([SOLID], WHEN, {SOLID: through})
     return {k: out[k] for k in ("mean", "p5", "p95", "under_control", "train_end_season")}
 
 
@@ -88,6 +88,8 @@ def test_nothing_after_the_trade_moves_its_forecast(store) -> None:
     with db.connect() as conn:
         conn.execute("UPDATE bwar_batting SET war = war + 1 WHERE year_id = 2004")
     assert _score() != before
+    note = structural.score_players([SOLID], WHEN)["note"]
+    assert "today's version of past WAR" in note  # the correction above moved a 2006 forecast
 
 
 def test_players_who_never_reached_mlb_are_in_the_training_trades(store) -> None:
@@ -101,10 +103,21 @@ def test_players_who_never_reached_mlb_are_in_the_training_trades(store) -> None
 def test_two_months_held_are_worth_less_than_three_seasons_and_the_candidate_says_it_failed(
     store,
 ) -> None:
-    short, long = _score(2006)["under_control"], _score(2009)["under_control"]
+    short, long = _score(2006)["under_control"], _score(2008)["under_control"]
     assert short["mean"] < long["mean"]
     assert "not adopted" in short["note"] and "failed" in short["note"]
-    assert structural.score_players([STAR], WHEN)["under_control"] is None  # no end given
+    assert structural.score_players([SOLID], WHEN)["under_control"] is None  # no end given
+
+
+def test_a_star_is_priced_as_a_rental_and_refused_with_five_more_seasons(store) -> None:
+    rental = structural.score_players([STAR], WHEN, {STAR: 2006})["under_control"]
+    long = structural.score_players([STAR], WHEN, {STAR: 2011})["under_control"]
+    assert rental["mean"] > 0
+    assert set(long) == {"note"} and "5 more seasons of control" in long["note"]
+    # one player without support leaves the package without a number too
+    both = structural.score_players([SOLID, STAR], WHEN, {SOLID: 2006, STAR: 2011})
+    assert set(both["under_control"]) == {"note"}
+    assert both["mean"]  # the printed forecast still answers
 
 
 def test_a_package_is_the_sum_of_its_players(store) -> None:
@@ -112,8 +125,8 @@ def test_a_package_is_the_sum_of_its_players(store) -> None:
         out = structural.score_players(list(control), WHEN, control)["under_control"]
         return out["mean"]
 
-    apart = mean({STAR: 2006}) + mean({MATE: 2008})
-    assert mean({STAR: 2006, MATE: 2008}) == pytest.approx(apart, abs=0.02)
+    apart = mean({SOLID: 2006}) + mean({MATE: 2008})
+    assert mean({SOLID: 2006, MATE: 2008}) == pytest.approx(apart, abs=0.02)
 
 
 def test_the_shortest_end_in_bulk_matches_the_check_for_one_player(store) -> None:

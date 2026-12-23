@@ -38,6 +38,7 @@ from savage_trade_evaluator.modeling.marcel import (
     _age_adjustment,
     _marcel_projection,
 )
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.storage import db
 
 logger = logging.getLogger(__name__)
@@ -136,7 +137,7 @@ def build_org_retention_factors() -> pd.DataFrame:
                 -- Position group: use T-season assignment
                 LEFT JOIN pos_group pg
                     ON pg.mlb_id = a.mlb_id AND pg.year_id = a.year_id
-                WHERE a.year_id BETWEEN {ORG_CALIBRATION_START} AND 2024
+                WHERE a.year_id BETWEEN {ORG_CALIBRATION_START} AND {LAST_OPEN_SEASON - 1}
             )
             SELECT
                 mlb_id, season_t, team_bref, position_group,

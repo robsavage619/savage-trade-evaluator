@@ -336,7 +336,20 @@ def class_deals(deals: pd.DataFrame, when: pd.Timestamp, *, is_rental: bool) -> 
     )
 
 
-def class_band(prices: pd.Series) -> dict[str, Any]:
+def _ends(prices: pd.Series, floor: pd.Series | None) -> tuple[np.ndarray, np.ndarray]:
+    """The least and the most each deal can have cost."""
+    v = prices.to_numpy(dtype=float)
+    part = np.zeros(len(v), bool) if floor is None else floor.to_numpy(dtype=bool)
+    gone = np.isnan(v)
+    low = min(0.0, float(v[~gone].min())) if not gone.all() else 0.0
+    return np.where(gone, low, v), np.where(gone | part, np.inf, v)
+
+
+def _bounded(x: float) -> float | None:
+    return x if np.isfinite(x) else None
+
+
+def class_band(prices: pd.Series, floor: pd.Series | None = None) -> dict[str, Any]:
     """What a class of deals says about price when some of its prices are missing.
 
     A deal whose package could not be valued still happened, so its price is anywhere from nothing
@@ -345,32 +358,56 @@ def class_band(prices: pd.Series) -> dict[str, Any]:
 
     Args:
         prices: One entry per deal in the class, NaN where the package is not valued.
+        floor: True where the price leaves out part of the package, so it is only a minimum.
 
     Returns:
         ``n``, ``n_priced``, ``p10``, ``p50``, ``p90`` and the range of the median. ``p50`` is the
         median of the priced deals, given only when the median and ``p90`` are both bounded.
     """
-    v = prices.to_numpy(dtype=float)
-    seen = v[~np.isnan(v)]
-    out: dict[str, Any] = {"n": len(v), "n_priced": len(seen), **NO_BAND}
-    if len(v) < MIN_CLASS_DEALS or len(seen) == 0:
+    least, most = _ends(prices, floor)
+    seen = most[np.isfinite(most)]
+    out: dict[str, Any] = {"n": len(most), "n_priced": len(seen), **NO_BAND}
+    if len(most) < MIN_CLASS_DEALS or len(seen) == 0:
         return out
-    least = np.where(np.isnan(v), min(0.0, float(seen.min())), v)
-    most = np.where(np.isnan(v), np.inf, v)
-
-    def at(x: np.ndarray, q: float, method: Any) -> float | None:
-        got = float(np.quantile(x, q, method=method))
-        return got if np.isfinite(got) else None
-
     out |= {
-        "p10": at(least, 0.1, "lower"),
-        "p90": at(most, 0.9, "higher"),
-        "p50_low": at(least, 0.5, "lower"),
-        "p50_high": at(most, 0.5, "higher"),
+        "p10": float(np.quantile(least, 0.1, method="lower")),
+        "p90": _bounded(float(np.quantile(most, 0.9, method="higher"))),
+        "p50_low": float(np.quantile(least, 0.5, method="lower")),
+        "p50_high": _bounded(float(np.quantile(most, 0.5, method="higher"))),
     }
     if out["p90"] is not None and out["p50_high"] is not None:
         out["p50"] = float(np.median(seen))
     return out
+
+
+def membership_range(
+    prices: pd.Series, floor: pd.Series, maybe: pd.Series, maybe_floor: pd.Series
+) -> dict[str, Any]:
+    """How far p10, the median and p90 move over every choice of which ``maybe`` deals belong.
+
+    Kept apart from :func:`class_band`: a missing price is a gap in one class, while a deal whose
+    class is not on record leaves open which class this is.
+    """
+    (least, most), (add_least, add_most) = _ends(prices, floor), _ends(maybe, maybe_floor)
+    small, large = np.sort(add_least), np.sort(add_most)[::-1]
+    sizes = [m for m in range(len(maybe) + 1) if m + len(prices) >= MIN_CLASS_DEALS]
+    if not sizes:
+        return dict(NO_BAND)
+
+    def low(q: float) -> float:
+        cases = [np.concatenate([least, small[:m]]) for m in sizes]
+        return min(float(np.quantile(c, q, method="lower")) for c in cases)
+
+    def high(q: float) -> float | None:
+        cases = [np.concatenate([most, large[:m]]) for m in sizes]
+        return _bounded(max(float(np.quantile(c, q, method="higher")) for c in cases))
+
+    return NO_BAND | {"p10": low(0.1), "p50_low": low(0.5), "p50_high": high(0.5), "p90": high(0.9)}
+
+
+def _in_part(deals: pd.DataFrame) -> pd.Series:
+    """Deals that also moved a draft pick or a player to be named, which no price here covers."""
+    return cast(pd.Series, deals["has_ptbnl"] | deals["mentions_pick"]).astype(bool)
 
 
 def _leg_reason(
@@ -409,7 +446,9 @@ def price_block(
     rental = control_seasons <= 1
     pre = cast(pd.DataFrame, deals[deals["event_id"] != case.event_id])
     cls = class_deals(pre, when, is_rental=rental)
-    band = class_band(cast(pd.Series, cls["price_war"]))
+    part, prices = _in_part(cls), cast(pd.Series, cls["price_war"])
+    band = class_band(prices, part)
+    maybe: pd.DataFrame = ctx.get("maybe", deals.iloc[:0])
     unp = cast(pd.DataFrame, cls[cls["price_war"].isna()])
     why = unp["price_missing_reason"].fillna("").astype(str)
     unresolved = why.str.startswith("surrendered_legs_unresolved")
@@ -418,12 +457,16 @@ def price_block(
     names = ctx["desc"]
     seen = cast(pd.DataFrame, cls[cls["price_war"].notna()]).sort_values("date", ascending=False)
     kind = ("rental" if rental else "controlled") + " starters traded in July or August"
-    priced = band["p50"] is not None
+    may = membership_range(prices, part, cast(pd.Series, maybe["price_war"]), _in_part(maybe))
+    own = band["p50"] is not None
+    priced = own and may["p50_high"] is not None and may["p90"] is not None
     n, k = band["n"], band["n_priced"]
     if priced:
         reason = f"{k} of {n} earlier deals for {kind} have a price"
     elif n < MIN_CLASS_DEALS:
         reason = f"only {n} earlier deals for {kind} (need {MIN_CLASS_DEALS})"
+    elif own:
+        reason = f"{len(maybe)} more deals may be for {kind}, and with them no upper price"
     else:
         reason = (
             f"only {k} of {n} earlier deals for {kind} have a price, and the {n - k} without one "
@@ -442,7 +485,9 @@ def price_block(
         "class_unpriced_no_player_surrendered": int(
             why.str.startswith("no_player_surrendered").sum()
         ),
-        "deals_left_out_control_not_on_record": ctx.get("n_control_unknown", 0),
+        "class_priced_in_part": int((part & prices.notna()).sum()),
+        "deals_left_out_control_not_on_record": len(maybe),
+        "band_if_they_may_belong": may,
         "priced_examples": [
             {
                 "date": str(r["date"].date()),
@@ -886,4 +931,70 @@ def ceiling_block(
                 }
                 for b, v in sorted(tier_map.items(), key=lambda kv: kv[1])
             }
+    return out
+
+
+Range = tuple[float, float]
+
+
+def switch_point(
+    terms: Mapping[str, Range | None], others: Mapping[str, Range | None]
+) -> dict[str, Any]:
+    """What everything unknown must add up to for the trade to beat its best alternative.
+
+    Args:
+        terms: Each thing the buyer gains (positive) or gives up (negative), as (low, high) in one
+            unit, or None when nobody knows it. An unknown term is named, never counted as zero.
+        others: The same for each other use of the spot. No trade, worth zero, is always one.
+
+    Returns:
+        ``status`` (``trade``, ``no_trade`` or ``open``), ``margin`` of the known terms over the
+        best known alternative, ``unknown_must_add`` (the switch point: with more than its high
+        end the trade wins, with less than its low end it loses) and ``moved_by``, the known
+        ranges that widen it, widest first.
+    """
+    known = {k: v for k, v in terms.items() if v is not None}
+    rivals = {"no_trade": (0.0, 0.0), **{k: v for k, v in others.items() if v is not None}}
+    unknown = [k for k, v in {**terms, **others}.items() if v is None]
+    low = sum(v[0] for v in known.values()) - max(v[1] for v in rivals.values())
+    high = sum(v[1] for v in known.values()) - max(v[0] for v in rivals.values())
+    status = "open"
+    if not unknown and low > 0:
+        status = "trade"
+    elif not unknown and high < 0:
+        status = "no_trade"
+    widths = {k: v[1] - v[0] for k, v in {**known, **rivals}.items() if v[1] > v[0]}
+    return {
+        "status": status,
+        "margin": [low, high],
+        "unknown_must_add": [-high, -low],
+        "unknown": unknown,
+        "best_alternative": max(rivals, key=lambda k: rivals[k][1]),
+        "moved_by": dict(sorted(widths.items(), key=lambda kv: -kv[1])),
+    }
+
+
+def case_switch_point(
+    case: Case, alloc: dict[str, Any], fut: dict[str, Any], verdict: dict[str, Any]
+) -> dict[str, Any]:
+    """:func:`switch_point` for a replayed deal, in wins this season, with its unknowns."""
+    if verdict["status"] == "blocked":
+        return {"status": "blocked", "reasons": list(verdict["reasons"])}
+    now = [x["runs_saved"] / staff.RUNS_PER_WIN for x in alloc["target_scenarios"].values()]
+    cheap = alloc["cheaper_hypothetical"]["runs_saved"] / staff.RUNS_PER_WIN
+    terms: dict[str, Range | None] = {
+        "wins this season": (min(now), max(now)),
+        "players given up": None,
+        "salary and tax, less what the seller keeps": None,
+        "playoff odds": None,
+    }
+    if fut.get("seasons_guaranteed") or fut.get("seasons_controlled") or case.option_seasons:
+        terms["later seasons and options, at the club's own rate"] = None
+    # The cheaper starter costs something nobody has priced, so he is worth at most his wins.
+    out = switch_point(terms, {"cheaper starter": (min(0.0, cheap), max(0.0, cheap))})
+    out["not_in_the_number"] = [
+        "what the seller was offered elsewhere",
+        "which prospects the buyer would not move",
+        *(["his consent"] if case.no_trade_record is None else []),
+    ]
     return out

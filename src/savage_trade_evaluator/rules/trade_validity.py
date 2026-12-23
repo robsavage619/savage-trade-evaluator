@@ -169,6 +169,10 @@ def control_end(
     first = when.year + (when.month >= 11)
     if supplied is not None:
         return ControlEnd((supplied,), "supplied by the caller")
+    signed = signings.get(pid, ())
+    page = _contract_page(conn, pid, when)
+    if page and not any(page[0] < day < when for day, _ in signed):
+        return page[1]
     row = conn.execute(
         """SELECT (SELECT MAX(service_time) FROM spotrac_player_contracts
                    WHERE mlb_player_id = ? AND season = ? AND service_time > 0),
@@ -177,7 +181,40 @@ def control_end(
         [pid, first, pid, first],
     ).fetchone()
     service, prior = row or (None, 0)
-    return end_on_record(when, service, prior, signings.get(pid, ()))
+    return end_on_record(when, service, prior, signed)
+
+
+def _contract_page(
+    conn: duckdb.DuckDBPyConnection, pid: int, when: date
+) -> tuple[date, ControlEnd] | None:
+    """The end shown on his club's newest contract page seen by ``when``, or None.
+
+    A page also covers extensions, which no signing row records. An option leaves the end open.
+    """
+    loaded = conn.execute(
+        "SELECT 1 FROM information_schema.tables WHERE table_name = 'bref_contract_years'"
+    ).fetchone()
+    if not loaded:
+        return None
+    rows = conn.execute(
+        """SELECT p.as_of, y.season, y.kind, y.status_if_declined
+           FROM bref_contract_players p JOIN bref_contract_years y USING (team_bref, as_of, bref_id)
+           WHERE p.mlb_player_id = ? AND p.as_of <= ?
+           QUALIFY p.as_of = MAX(p.as_of) OVER ()""",
+        [pid, when],
+    ).fetchall()
+    first, horizon = when.year + (when.month >= 11), when.year + WINDOW
+    held = [
+        season
+        for _, season, kind, declined in rows
+        if kind in ("guaranteed", "arb", "pre_arb") or (kind == "option" and declined == "Arb")
+    ]
+    if max(held, default=0) < first or not any(kind == "fa" for _, _, kind, _ in rows):
+        return None
+    options = {s for _, s, kind, _ in rows if kind == "option" and s > max(held)}
+    ends = tuple(sorted({min(s, horizon) for s in {max(held), *options}}))
+    basis = f"club contract page of {rows[0][0]}" + (", with an option" if options else "")
+    return rows[0][0], ControlEnd(ends, basis)
 
 
 def end_on_record(
