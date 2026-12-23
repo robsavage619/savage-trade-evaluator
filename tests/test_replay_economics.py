@@ -350,7 +350,23 @@ def test_the_switch_point_is_what_the_unknowns_must_add_up_to() -> None:
     assert (out["status"], out["unknown"]) == ("open", ["prospect"])
     assert run.switch_point({"wins": (0.4, 0.7)}, {"cheaper": (0.0, 0.3)})["status"] == "trade"
     assert run.switch_point({"wins": (0.1, 0.2)}, {"cheaper": (0.3, 0.4)})["status"] == "no_trade"
-    assert run.switch_point({"wins": (0.4, 0.7)}, {"cheaper": None})["status"] == "open"
+
+
+def test_an_unknown_alternative_never_counts_for_the_trade() -> None:
+    out = run.switch_point({"wins": (5.0, 6.0)}, {"other offer": None})
+    assert (out["status"], out["unknown"]) == ("open", [])
+    assert out["unknown_rivals"] == ["other offer"]
+    assert out["unknown_rival_wins_above"] == [5.0, 6.0]
+    # it already loses to one that is known, and an unknown one cannot rescue it
+    lost = run.switch_point({"wins": (0.1, 0.2)}, {"cheaper": (0.3, 0.4), "other offer": None})
+    assert lost["status"] == "no_trade"
+
+
+def test_a_range_from_high_to_low_is_refused() -> None:
+    with pytest.raises(ValueError, match="low to high"):
+        run.switch_point({"wins": (3.0, 2.0)}, {})
+    with pytest.raises(ValueError, match="low to high"):
+        run.switch_point({"wins": (2.0, 3.0)}, {"cheaper": (1.0, 0.0)})
 
 
 def test_a_historical_case_names_its_unknowns_and_decides_nothing() -> None:
