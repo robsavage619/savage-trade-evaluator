@@ -10,8 +10,9 @@ Forecasts compared:
   old          modeling/marcel.py as it stands (3:2:1, weight-1 regression, flat aging)
   calibrated   OLS on (T-1, T-2, T-3 WAR, years under 27, years over 30, intercept)
 
-Fit on target seasons 1990-2009; graded on 2010-2025. 2020 is not a target, and as
-an input it is scaled to 162 games. 2026 is left out: the lab plan seals it.
+Fit on target seasons 1990-2009; graded on 2010-2021. 2020 is not a target, and as
+an input it is scaled to 162 games. Later seasons sit inside sealed trade
+windows. The run on record, before 2026-12-22, was graded through 2025.
 
 Run:
   uv run python scripts/r67_marcel_calibration.py
@@ -23,22 +24,23 @@ import numpy as np
 import pandas as pd
 
 from savage_trade_evaluator.modeling.marcel import _age_adjustment, _marcel_projection
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.storage import db
 
 FIT = (1990, 2009)
-GRADE = (2010, 2025)
+GRADE = (2010, LAST_OPEN_SEASON)
 SHORT_SEASON = {2020: 162 / 60}
 
 _SQL = """
 WITH w AS (
     SELECT mlb_id, year_id, SUM(war) AS war
     FROM bwar_player_seasons
-    WHERE mlb_id IS NOT NULL AND year_id BETWEEN 1985 AND 2025
+    WHERE mlb_id IS NOT NULL AND year_id BETWEEN 1985 AND $last
     GROUP BY 1, 2
 ),
 targets AS (
     SELECT DISTINCT w.mlb_id, y.year_id AS season
-    FROM w, range(1990, 2026) y(year_id)
+    FROM w, range(1990, $last + 1) y(year_id)
     WHERE w.year_id BETWEEN y.year_id - 3 AND y.year_id - 1
 )
 SELECT t.mlb_id, t.season,
@@ -58,7 +60,7 @@ LEFT JOIN w w3 ON w3.mlb_id = t.mlb_id AND w3.year_id = t.season - 3
 def load() -> pd.DataFrame:
     """Player-season panel with the three prior seasons, short seasons scaled."""
     with db.connect(read_only=True) as conn:
-        df = conn.execute(_SQL).df()
+        df = conn.execute(_SQL, {"last": LAST_OPEN_SEASON}).df()
     for lag in (1, 2, 3):
         scale = (df["season"] - lag).map(SHORT_SEASON).fillna(1.0)
         df[f"w{lag}"] = df[f"w{lag}"] * scale

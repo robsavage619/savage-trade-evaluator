@@ -23,13 +23,14 @@ from savage_trade_evaluator.modeling.projection import (
     playing_time_fraction,
     project_war,
 )
+from savage_trade_evaluator.modeling.v2.outcomes import LAST_OPEN_SEASON
 from savage_trade_evaluator.storage.db import connect
 
 logger = logging.getLogger(__name__)
 
 TARGET_MIN_PT = 0.8  # Y+1 must be a near-full season to be a clean target.
 FIRST_TARGET_YEAR = 2011
-LAST_TARGET_YEAR = 2024
+LAST_TARGET_YEAR = LAST_OPEN_SEASON  # later seasons sit inside sealed trade windows
 REGRESSION_GRID = (0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 7.0)
 
 
@@ -40,9 +41,10 @@ def _load_pitcher_panel() -> dict[int, dict[int, tuple[float, float, bool]]]:
             """
             SELECT mlb_id, year_id, SUM(g) AS g, SUM(gs) AS gs, SUM(war) AS war
             FROM bwar_pitching
-            WHERE year_id BETWEEN 2008 AND 2024
+            WHERE year_id BETWEEN 2008 AND ?
             GROUP BY mlb_id, year_id
-            """
+            """,
+            [LAST_TARGET_YEAR],
         ).fetchall()
 
     panel: dict[int, dict[int, tuple[float, float, bool]]] = defaultdict(dict)
@@ -62,9 +64,10 @@ def _load_batter_panel() -> dict[int, dict[int, tuple[float, float, bool]]]:
             """
             SELECT mlb_id, year_id, SUM(pa) AS pa, SUM(war) AS war
             FROM bwar_batting
-            WHERE year_id BETWEEN 2008 AND 2024 AND is_pitcher = false
+            WHERE year_id BETWEEN 2008 AND ? AND is_pitcher = false
             GROUP BY mlb_id, year_id
-            """
+            """,
+            [LAST_TARGET_YEAR],
         ).fetchall()
 
     panel: dict[int, dict[int, tuple[float, float, bool]]] = defaultdict(dict)

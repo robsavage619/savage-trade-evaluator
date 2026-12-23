@@ -59,6 +59,8 @@ FULL_SEASON_PA: int = 600
 # so they minimize distinctly lower at ~1.5 and over-shrink past it. The residual
 # downward bias is mostly a selection artifact of the eval (targets condition on
 # a full next season). A playing-time-informed baseline is the follow-up.
+# Chosen on seasons through 2024, some inside sealed trade windows, so neither number may
+# be used to score a 2022+ trade; the script now stops at 2021.
 DEFAULT_REGRESSION_PT: float = 3.0  # pitchers
 BATTER_REGRESSION_PT: float = 1.5
 
