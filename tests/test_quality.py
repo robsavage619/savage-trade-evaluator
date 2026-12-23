@@ -125,7 +125,24 @@ def test_war_moved_between_players_is_caught_when_the_total_holds() -> None:
         conn = _db()
         good = q.collect_metrics(conn, 2026)
         conn.execute(_SWAP.format(table))
-        assert _failed(_run(conn, baseline=good)[1]) == {f"{table}:same games same war"}
+        assert _failed(_run(conn, baseline=good)[1]) == {
+            f"{table}:same games same war",
+            f"{table}:same games same war for regulars",
+        }
+
+
+def test_war_moved_at_one_position_is_flagged_but_does_not_block() -> None:
+    """Eight of 100 regulars trade .3 WAR: .024 a player, under the league-wide limit (A5-15)."""
+    for table in q.WAR_PER_GAME:
+        conn = _db()
+        good = q.collect_metrics(conn, 2026)
+        conn.execute(
+            f"UPDATE {table} SET war = war + CASE WHEN rowid % 2 = 0 THEN .3 ELSE -.3 END "
+            "WHERE rowid < 8"
+        )
+        status, gates = _run(conn, baseline=good)
+        assert _failed(gates) == {f"{table}:same games same war for regulars"}
+        assert status == "degraded"
 
 
 def test_small_corrections_and_new_games_are_not_a_changed_definition() -> None:
