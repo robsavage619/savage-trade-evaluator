@@ -14,7 +14,8 @@ Views provided:
 * ``bwar_player_seasons``: union of bwar_batting + bwar_pitching at the
   player-season-stint grain, tagged by role. The single "everything WAR" table.
 * ``trade_player_war_window``: for every trade movement, expose the player's
-  WAR in the years T-1 (the GM-knew baseline), T (split by stint), T+1,
+  WAR in the years T-1 (the last season before the trade year), T (split by
+  stint; all of it comes before a trade made in October to December), T+1,
   T+2, T+3 (realized outcome window). Default outcome metric = WAR; swap
   by editing this view or building a sibling with a different stat.
 * ``trade_player_war_record``: the same columns for every trade, sealed ones included.

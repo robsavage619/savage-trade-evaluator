@@ -25,6 +25,9 @@ _BG = "#0f1117"
 _PANEL = "#1a1d27"
 _TEXT = "#ecf0f1"
 
+# On every T-1 to T+1 axis. For an October to December trade, all of season T came before the move.
+SPAN_NOTE = "spans the trade season, much of it before the move; not an effect of the trade"
+
 _BASE_LAYOUT: dict[str, Any] = dict(
     paper_bgcolor=_BG,
     plot_bgcolor=_PANEL,
@@ -129,7 +132,7 @@ def org_quality_scatter(df: pd.DataFrame) -> go.Figure:
             zerolinecolor="rgba(255,255,255,0.15)",
         ),
         yaxis=dict(
-            title="Mean Trade Delta WAR (T+1 minus T-1, departed players, 1990+)",
+            title=f"Mean Trade Delta WAR (T+1 minus T-1, departed players, 1990+)<br>{SPAN_NOTE}",
             gridcolor="rgba(255,255,255,0.06)",
             zerolinecolor="rgba(255,255,255,0.25)",
             tickformat="+.3f",
@@ -396,7 +399,7 @@ def sell_high_bars(summary: pd.DataFrame) -> go.Figure:
         ),
         xaxis=dict(title="GM Regime (most negative overall → right)", tickangle=-30),
         yaxis=dict(
-            title="Mean Delta WAR (T+1 - T-1)",
+            title=f"Mean Delta WAR (T+1 - T-1)<br>{SPAN_NOTE}",
             gridcolor="rgba(255,255,255,0.06)",
             zerolinecolor="rgba(255,255,255,0.25)",
             tickformat="+.2f",

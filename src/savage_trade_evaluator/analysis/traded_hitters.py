@@ -17,6 +17,13 @@ import pandas as pd
 
 LAST_OUTCOME = 2013
 MIN_PA = 100
+SMALL = 0.10  # WAR per 450 PA; a placebo further from zero than this fails
+# A club that changed its name did not trade its whole roster.
+RENAMED = {"CAL": "LAA", "ANA": "LAA", "FLA": "MIA", "MON": "WSN", "TBD": "TBR"}
+PLACEBO_COLUMNS = [
+    *("pa2", "rate2", "age", "age_sq", "year"),
+    *("pa3", "rate3", "no3", "pa4", "rate4", "no4", "nl"),
+]
 PER = 450  # plate appearances a rate is printed over
 LADDER: dict[str, list[str]] = {
     "last season": ["pa1", "rate1"],
@@ -57,6 +64,8 @@ def panel(conn: duckdb.DuckDBPyConnection, first: int = 1990) -> pd.DataFrame:
         """,
         [f"{LAST_OUTCOME}-10-01"],
     ).df()
+    for club in ("first_club", "last_club"):
+        seasons[club] = seasons[club].replace(RENAMED)
     seasons["rate"] = PER * seasons.war / seasons.pa
     seasons["bat"] *= PER / seasons.pa
     seasons["field"] *= PER / seasons.pa
@@ -102,6 +111,8 @@ def panel(conn: duckdb.DuckDBPyConnection, first: int = 1990) -> pd.DataFrame:
 
 def _design(d: pd.DataFrame, columns: Sequence[str]) -> np.ndarray:
     x = d[list(columns)].to_numpy(float)
+    if not np.isfinite(x).all():
+        raise ValueError(f"blank covariate among {list(columns)}: every comparison would be wrong")
     sd = x.std(0)
     x = (x - x.mean(0)) / np.where(sd > 0, sd, 1.0)
     return np.column_stack([np.ones(len(x)), x])
@@ -160,6 +171,32 @@ def estimate(
     lo, hi = np.quantile(boot, [0.025, 0.975])
     n = {"traded": int(t.sum()), "comparison": int(len(t) - t.sum()), "players": len(who)}
     return {"gap": fit(np.ones(len(d))), "lo": float(lo), "hi": float(hi), **n}
+
+
+def placebo(d: pd.DataFrame, draws: int = 500) -> dict[str, float]:
+    """The same comparison dated one year early: its outcome is over before the trade.
+
+    A gap here means the traded were already parting from the comparison hitters, so the gap
+    after the trade cannot be put down to the trade.
+    """
+    return estimate(d.loc[d.pa2 > 0], PLACEBO_COLUMNS, "rate1", "pa1", draws)
+
+
+def reading(gap: dict[str, float], check: dict[str, float]) -> str:
+    """What a gap may be called, given its placebo. Never what a club knew.
+
+    Args:
+        gap: Result of ``estimate`` on a season after the trade.
+        check: Result of ``placebo`` on the same hitters.
+    """
+    size = f"{gap['gap']:+.2f} [{gap['lo']:+.2f}, {gap['hi']:+.2f}] WAR per {PER} PA"
+    early = f"{check['gap']:+.2f} [{check['lo']:+.2f}, {check['hi']:+.2f}]"
+    if abs(check["gap"]) > SMALL or check["lo"] > 0 or check["hi"] < 0:
+        return (
+            f"Exploratory. Difference {size}, not an effect of the trade: the same method finds "
+            f"{early} in the season before it."
+        )
+    return f"Exploratory. Difference {size}. The season before the trade shows {early}."
 
 
 def balance(d: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:

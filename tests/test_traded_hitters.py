@@ -77,3 +77,28 @@ def test_no_season_after_the_limit_is_read() -> None:
     )
     pd.testing.assert_frame_equal(before, th.panel(conn, first=2011))
     assert before.pa_p2.notna().sum() < len(before)  # a season past the limit is unknown, not 0
+
+
+def test_a_failed_placebo_keeps_the_gap_from_being_called_an_effect() -> None:
+    d = _winter(_store(-0.6))  # a real planted effect, and clubs that sell after a bad year
+    check = th.placebo(d, draws=60)
+    assert check["hi"] < -th.SMALL
+    said = th.reading(th.estimate(d, FULL, "rate_p1", "pa_p1", draws=60), check)
+    assert "not an effect of the trade" in said
+    clean = {"gap": 0.01, "lo": -0.05, "hi": 0.06}
+    assert "not an effect" not in th.reading({"gap": -0.6, "lo": -0.7, "hi": -0.5}, clean)
+
+
+def test_a_renamed_club_is_not_a_change_of_club() -> None:
+    conn = _store(0.0, 400)
+    conn.execute("UPDATE bwar_batting SET team_id = 'FLA' WHERE year_id <= 2011")
+    conn.execute("UPDATE bwar_batting SET team_id = 'MIA' WHERE year_id > 2011")
+    d = _winter(conn)
+    assert (d.last_club == d.first_club_p1).all()
+
+
+def test_a_blank_covariate_is_refused() -> None:
+    d = _winter(_store(0.0, 400))
+    d.loc[d.index[0], "rate1"] = np.nan
+    with pytest.raises(ValueError, match="blank covariate"):
+        th.estimate(d, FULL, "rate_p1", "pa_p1", draws=1)
