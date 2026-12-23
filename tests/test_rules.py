@@ -443,6 +443,13 @@ def _rental_deal(retained: int = 5 * M) -> Alternative:
     )
 
 
+@pytest.mark.parametrize("kept", [-1, 20 * M + 1])
+def test_a_sender_keeps_between_nothing_and_the_whole_salary(kept: int) -> None:
+    with pytest.raises(ValueError, match="cannot keep"):
+        _rental_deal(kept)
+    assert _rental_deal(20 * M).moves[0].retained_usd == {2026: 20 * M}
+
+
 def _clubs() -> dict[int, ClubBaseline]:
     return {
         20: ClubBaseline(20, {2026: 242 * M}, 0, {2026: 150 * M}),

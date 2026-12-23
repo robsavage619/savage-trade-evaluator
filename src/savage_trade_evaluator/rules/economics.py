@@ -66,6 +66,13 @@ class Move:
     to_club: int
     retained_usd: dict[int, int] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        """Refuse a sender who keeps less than nothing or more than the season's salary."""
+        for y, kept in self.retained_usd.items():
+            owed = self.contract.salary_usd.get(y, 0)
+            if not 0 <= kept <= owed:
+                raise ValueError(f"{y}: the sender cannot keep ${kept:,} of ${owed:,} in salary")
+
 
 @dataclass(frozen=True)
 class CashLeg:

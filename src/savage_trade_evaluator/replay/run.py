@@ -945,21 +945,31 @@ def switch_point(
     Args:
         terms: Each thing the buyer gains (positive) or gives up (negative), as (low, high) in one
             unit, or None when nobody knows it. An unknown term is named, never counted as zero.
-        others: The same for each other use of the spot. No trade, worth zero, is always one.
+        others: The same for each other use of the spot. No trade, worth zero, is always one. An
+            unknown one can only count against the trade, so it is kept apart from the terms.
 
     Returns:
         ``status`` (``trade``, ``no_trade`` or ``open``), ``margin`` of the known terms over the
         best known alternative, ``unknown_must_add`` (the switch point: with more than its high
         end the trade wins, with less than its low end it loses) and ``moved_by``, the known
-        ranges that widen it, widest first.
+        ranges that widen it, widest first. With an unknown alternative, the trade also loses if
+        that is worth more than ``unknown_rival_wins_above`` plus the unknown terms.
+
+    Raises:
+        ValueError: If a range runs from high to low.
     """
+    for name, v in [*terms.items(), *others.items()]:
+        if v is not None and not v[0] <= v[1]:
+            raise ValueError(f"{name}: the range {v} must run from low to high")
     known = {k: v for k, v in terms.items() if v is not None}
     rivals = {"no_trade": (0.0, 0.0), **{k: v for k, v in others.items() if v is not None}}
-    unknown = [k for k, v in {**terms, **others}.items() if v is None]
-    low = sum(v[0] for v in known.values()) - max(v[1] for v in rivals.values())
-    high = sum(v[1] for v in known.values()) - max(v[0] for v in rivals.values())
+    unknown = [k for k, v in terms.items() if v is None]
+    unknown_rivals = [k for k, v in others.items() if v is None]
+    worth = [sum(v[i] for v in known.values()) for i in (0, 1)]
+    low = worth[0] - max(v[1] for v in rivals.values())
+    high = worth[1] - max(v[0] for v in rivals.values())
     status = "open"
-    if not unknown and low > 0:
+    if not unknown and not unknown_rivals and low > 0:
         status = "trade"
     elif not unknown and high < 0:
         status = "no_trade"
@@ -969,6 +979,8 @@ def switch_point(
         "margin": [low, high],
         "unknown_must_add": [-high, -low],
         "unknown": unknown,
+        "unknown_rivals": unknown_rivals,
+        "unknown_rival_wins_above": worth if unknown_rivals else None,
         "best_alternative": max(rivals, key=lambda k: rivals[k][1]),
         "moved_by": dict(sorted(widths.items(), key=lambda kv: -kv[1])),
     }
