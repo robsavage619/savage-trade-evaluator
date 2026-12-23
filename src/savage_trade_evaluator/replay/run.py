@@ -336,7 +336,20 @@ def class_deals(deals: pd.DataFrame, when: pd.Timestamp, *, is_rental: bool) -> 
     )
 
 
-def class_band(prices: pd.Series) -> dict[str, Any]:
+def _ends(prices: pd.Series, floor: pd.Series | None) -> tuple[np.ndarray, np.ndarray]:
+    """The least and the most each deal can have cost."""
+    v = prices.to_numpy(dtype=float)
+    part = np.zeros(len(v), bool) if floor is None else floor.to_numpy(dtype=bool)
+    gone = np.isnan(v)
+    low = min(0.0, float(v[~gone].min())) if not gone.all() else 0.0
+    return np.where(gone, low, v), np.where(gone | part, np.inf, v)
+
+
+def _bounded(x: float) -> float | None:
+    return x if np.isfinite(x) else None
+
+
+def class_band(prices: pd.Series, floor: pd.Series | None = None) -> dict[str, Any]:
     """What a class of deals says about price when some of its prices are missing.
 
     A deal whose package could not be valued still happened, so its price is anywhere from nothing
@@ -345,32 +358,56 @@ def class_band(prices: pd.Series) -> dict[str, Any]:
 
     Args:
         prices: One entry per deal in the class, NaN where the package is not valued.
+        floor: True where the price leaves out part of the package, so it is only a minimum.
 
     Returns:
         ``n``, ``n_priced``, ``p10``, ``p50``, ``p90`` and the range of the median. ``p50`` is the
         median of the priced deals, given only when the median and ``p90`` are both bounded.
     """
-    v = prices.to_numpy(dtype=float)
-    seen = v[~np.isnan(v)]
-    out: dict[str, Any] = {"n": len(v), "n_priced": len(seen), **NO_BAND}
-    if len(v) < MIN_CLASS_DEALS or len(seen) == 0:
+    least, most = _ends(prices, floor)
+    seen = most[np.isfinite(most)]
+    out: dict[str, Any] = {"n": len(most), "n_priced": len(seen), **NO_BAND}
+    if len(most) < MIN_CLASS_DEALS or len(seen) == 0:
         return out
-    least = np.where(np.isnan(v), min(0.0, float(seen.min())), v)
-    most = np.where(np.isnan(v), np.inf, v)
-
-    def at(x: np.ndarray, q: float, method: Any) -> float | None:
-        got = float(np.quantile(x, q, method=method))
-        return got if np.isfinite(got) else None
-
     out |= {
-        "p10": at(least, 0.1, "lower"),
-        "p90": at(most, 0.9, "higher"),
-        "p50_low": at(least, 0.5, "lower"),
-        "p50_high": at(most, 0.5, "higher"),
+        "p10": float(np.quantile(least, 0.1, method="lower")),
+        "p90": _bounded(float(np.quantile(most, 0.9, method="higher"))),
+        "p50_low": float(np.quantile(least, 0.5, method="lower")),
+        "p50_high": _bounded(float(np.quantile(most, 0.5, method="higher"))),
     }
     if out["p90"] is not None and out["p50_high"] is not None:
         out["p50"] = float(np.median(seen))
     return out
+
+
+def membership_range(
+    prices: pd.Series, floor: pd.Series, maybe: pd.Series, maybe_floor: pd.Series
+) -> dict[str, Any]:
+    """How far p10, the median and p90 move over every choice of which ``maybe`` deals belong.
+
+    Kept apart from :func:`class_band`: a missing price is a gap in one class, while a deal whose
+    class is not on record leaves open which class this is.
+    """
+    (least, most), (add_least, add_most) = _ends(prices, floor), _ends(maybe, maybe_floor)
+    small, large = np.sort(add_least), np.sort(add_most)[::-1]
+    sizes = [m for m in range(len(maybe) + 1) if m + len(prices) >= MIN_CLASS_DEALS]
+    if not sizes:
+        return dict(NO_BAND)
+
+    def low(q: float) -> float:
+        cases = [np.concatenate([least, small[:m]]) for m in sizes]
+        return min(float(np.quantile(c, q, method="lower")) for c in cases)
+
+    def high(q: float) -> float | None:
+        cases = [np.concatenate([most, large[:m]]) for m in sizes]
+        return _bounded(max(float(np.quantile(c, q, method="higher")) for c in cases))
+
+    return NO_BAND | {"p10": low(0.1), "p50_low": low(0.5), "p50_high": high(0.5), "p90": high(0.9)}
+
+
+def _in_part(deals: pd.DataFrame) -> pd.Series:
+    """Deals that also moved a draft pick or a player to be named, which no price here covers."""
+    return cast(pd.Series, deals["has_ptbnl"] | deals["mentions_pick"]).astype(bool)
 
 
 def _leg_reason(
@@ -409,7 +446,9 @@ def price_block(
     rental = control_seasons <= 1
     pre = cast(pd.DataFrame, deals[deals["event_id"] != case.event_id])
     cls = class_deals(pre, when, is_rental=rental)
-    band = class_band(cast(pd.Series, cls["price_war"]))
+    part, prices = _in_part(cls), cast(pd.Series, cls["price_war"])
+    band = class_band(prices, part)
+    maybe: pd.DataFrame = ctx.get("maybe", deals.iloc[:0])
     unp = cast(pd.DataFrame, cls[cls["price_war"].isna()])
     why = unp["price_missing_reason"].fillna("").astype(str)
     unresolved = why.str.startswith("surrendered_legs_unresolved")
@@ -418,12 +457,16 @@ def price_block(
     names = ctx["desc"]
     seen = cast(pd.DataFrame, cls[cls["price_war"].notna()]).sort_values("date", ascending=False)
     kind = ("rental" if rental else "controlled") + " starters traded in July or August"
-    priced = band["p50"] is not None
+    may = membership_range(prices, part, cast(pd.Series, maybe["price_war"]), _in_part(maybe))
+    own = band["p50"] is not None
+    priced = own and may["p50_high"] is not None and may["p90"] is not None
     n, k = band["n"], band["n_priced"]
     if priced:
         reason = f"{k} of {n} earlier deals for {kind} have a price"
     elif n < MIN_CLASS_DEALS:
         reason = f"only {n} earlier deals for {kind} (need {MIN_CLASS_DEALS})"
+    elif own:
+        reason = f"{len(maybe)} more deals may be for {kind}, and with them no upper price"
     else:
         reason = (
             f"only {k} of {n} earlier deals for {kind} have a price, and the {n - k} without one "
@@ -442,7 +485,9 @@ def price_block(
         "class_unpriced_no_player_surrendered": int(
             why.str.startswith("no_player_surrendered").sum()
         ),
-        "deals_left_out_control_not_on_record": ctx.get("n_control_unknown", 0),
+        "class_priced_in_part": int((part & prices.notna()).sum()),
+        "deals_left_out_control_not_on_record": len(maybe),
+        "band_if_they_may_belong": may,
         "priced_examples": [
             {
                 "date": str(r["date"].date()),

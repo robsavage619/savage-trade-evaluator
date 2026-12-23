@@ -230,7 +230,7 @@ def _section_rules(rec: dict[str, Any]) -> list[str]:
 
 def _section_price(rec: dict[str, Any]) -> list[str]:
     pr = rec["price"]
-    b, obs = pr["band"], pr["actual_price_observed"]
+    b, obs, may = pr["band"], pr["actual_price_observed"], pr["band_if_they_may_belong"]
     out = [
         f"## 5. Market price: **{pr['status'].upper()}** [inferred]",
         f"Unit: {pr['unit']}. {pr['status_reason'][0].upper()}{pr['status_reason'][1:]}.",
@@ -252,7 +252,10 @@ def _section_price(rec: dict[str, Any]) -> list[str]:
         ]
     out.append(
         f"{pr['deals_left_out_control_not_on_record']} more deadline starter deals are left out "
-        "because the acquired player's control is not on record."
+        "because the acquired player's control is not on record. Any of them may belong here. Over "
+        f"every way of placing them the median runs from {_f(may['p50_low'])} to "
+        f"{_f(may['p50_high'])}. {pr['class_priced_in_part']} priced deals in the class also moved "
+        "a draft pick or a player to be named, so their price counts only as a minimum."
     )
     if pr["priced_examples"]:
         out += [

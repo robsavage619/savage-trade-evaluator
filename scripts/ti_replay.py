@@ -137,7 +137,7 @@ def pricing_context(
     starter = deals["acq_starter"] & (deals["pitcher_share"] >= 0.5)
     before = deals["date"] < pd.Timestamp(case.deal_date)
     summer = deals["date"].dt.month.isin(run.DEADLINE_MONTHS)
-    n_open = int((is_open & starter & before & summer).sum())
+    maybe = deals.loc[is_open & starter & before & summer]
     deals = deals[~is_open | (deals["event_id"] == case.event_id)]
     leg = cur_y[
         (cur_y["trade_event_id"] == case.event_id) & (cur_y["mlb_player_id"] == case.player_id)
@@ -163,7 +163,7 @@ def pricing_context(
     return {
         "deals": deals,
         "desc": descs,
-        "n_control_unknown": n_open,
+        "maybe": maybe,
         "tier_map": tmap_y,
         "board_seasons": [int(boards[0]), int(boards[1])] if boards and boards[0] else None,
         "surrendered_legs": [

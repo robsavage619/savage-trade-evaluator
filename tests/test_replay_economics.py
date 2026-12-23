@@ -213,6 +213,8 @@ def _deals(prices: list[float | None]) -> pd.DataFrame:
             "pitcher_share": 1.0,
             "acq_starter": True,
             "price_war": prices,
+            "has_ptbnl": False,
+            "mentions_pick": False,
             "price_missing_reason": [
                 None if p is not None else "surrendered_legs_unresolved:1" for p in prices
             ],
@@ -238,6 +240,40 @@ def test_losing_a_price_never_narrows_the_band() -> None:
         b = run.class_band(s)
         assert _wider(b["p10"], a["p10"], -1) and _wider(b["p90"], a["p90"], 1)
         assert not (a["p50"] is None and b["p50"] is not None)
+
+
+def test_a_price_that_leaves_out_a_pick_is_only_a_minimum() -> None:
+    s = pd.Series([0.1 * i for i in range(1, 13)])
+    whole = run.class_band(s)
+    part = run.class_band(s, pd.Series([i == 0 for i in range(12)]))
+    assert part["n_priced"] == 11
+    assert _wider(part["p10"], whole["p10"], -1) and _wider(part["p90"], whole["p90"], 1)
+    assert run.class_band(s, pd.Series([i < 3 for i in range(12)]))["p50"] is None
+
+
+def test_the_range_holds_the_true_band_whatever_the_unplaced_deals_were() -> None:
+    rng = np.random.default_rng(2)
+    keys = {0.1: ("p10", "p10"), 0.5: ("p50_low", "p50_high"), 0.9: ("p90", "p90")}
+    narrowed = 0
+    for _ in range(300):
+        s = pd.Series(rng.gamma(1.0, 1.0, size=int(rng.integers(12, 60))))
+        ours = rng.random(len(s)) < 0.7
+        placed = ours & (rng.random(len(s)) < 0.8)
+        maybe = ~placed & (ours | (rng.random(len(s)) < 0.5))
+        no = pd.Series(False, s.index)
+        out = run.membership_range(s[placed], no[placed], s[maybe], no[maybe])
+        if out["p10"] is None:
+            continue
+        for q, (lo, hi) in keys.items():
+            truth = float(np.quantile(s[ours], q))
+            assert q == 0.9 or out[lo] <= truth
+            assert q == 0.1 or out[hi] >= truth
+        lost = rng.choice(np.flatnonzero(placed))
+        placed[lost], maybe[lost] = False, True
+        after = run.membership_range(s[placed], no[placed], s[maybe], no[maybe])
+        if after["p10"] is not None:
+            narrowed += after["p10"] > out["p10"] or after["p90"] < out["p90"]
+    assert narrowed == 0
 
 
 def test_a_thin_class_has_no_band() -> None:
