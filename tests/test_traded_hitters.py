@@ -84,9 +84,9 @@ def test_a_failed_placebo_keeps_the_gap_from_being_called_an_effect() -> None:
     check = th.placebo(d, draws=60)
     assert check["hi"] < -th.SMALL
     said = th.reading(th.estimate(d, FULL, "rate_p1", "pa_p1", draws=60), check)
-    assert "not an effect of the trade" in said
+    assert "cannot be put down to the trade" in said
     clean = {"gap": 0.01, "lo": -0.05, "hi": 0.06}
-    assert "not an effect" not in th.reading({"gap": -0.6, "lo": -0.7, "hi": -0.5}, clean)
+    assert "cannot be put down" not in th.reading({"gap": -0.6, "lo": -0.7, "hi": -0.5}, clean)
 
 
 def test_a_renamed_club_is_not_a_change_of_club() -> None:

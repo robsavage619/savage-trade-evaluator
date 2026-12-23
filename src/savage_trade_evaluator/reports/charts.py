@@ -26,7 +26,7 @@ _PANEL = "#1a1d27"
 _TEXT = "#ecf0f1"
 
 # On every T-1 to T+1 axis. For an October to December trade, all of season T came before the move.
-SPAN_NOTE = "spans the trade season, much of it before the move; not an effect of the trade"
+SPAN_NOTE = "spans the trade season, much of it before the move; does not show what the trade did"
 
 _BASE_LAYOUT: dict[str, Any] = dict(
     paper_bgcolor=_BG,

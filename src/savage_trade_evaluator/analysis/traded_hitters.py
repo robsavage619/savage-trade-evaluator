@@ -193,8 +193,8 @@ def reading(gap: dict[str, float], check: dict[str, float]) -> str:
     early = f"{check['gap']:+.2f} [{check['lo']:+.2f}, {check['hi']:+.2f}]"
     if abs(check["gap"]) > SMALL or check["lo"] > 0 or check["hi"] < 0:
         return (
-            f"Exploratory. Difference {size}, not an effect of the trade: the same method finds "
-            f"{early} in the season before it."
+            f"Exploratory. Difference {size}, which cannot be put down to the trade: "
+            f"the same method finds {early} in the season before it."
         )
     return f"Exploratory. Difference {size}. The season before the trade shows {early}."
 
