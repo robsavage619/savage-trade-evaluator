@@ -1462,7 +1462,11 @@ def score_trade(
         f"  Captured WAR = WAR for {receiver} until control ends, at most through T+5 "
         "(structural model)."
     )
-    typer.echo("  Other rows = V3 context model, not validated out-of-sample.")
+    withheld = result.get("war_delta", {}).get("withheld")
+    if withheld:
+        typer.echo(f"  WAR delta, dollar surplus and surplus wins withheld: {withheld}.")
+    else:
+        typer.echo("  Other rows = V3 context model, not validated out-of-sample.")
     captured_note = result.get("captured_war", {}).get("note")
     if captured_note:
         typer.echo(f"  ⚠ {captured_note}")
@@ -1512,7 +1516,8 @@ def score_trade(
         typer.echo("")
 
     mv = result.get("model_version", "V3.2")
-    typer.echo(f"  Model: {mv}  |  Trained through {result['train_end_season']}")
+    if not withheld:
+        typer.echo(f"  Model: {mv}  |  Trained through {result['train_end_season']}")
     typer.echo("")
 
 

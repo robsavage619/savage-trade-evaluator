@@ -33,7 +33,7 @@ import pandas as pd
 from savage_trade_evaluator.config import DATA_DIR
 from savage_trade_evaluator.modeling.feature_assembler import assemble_hypothetical
 from savage_trade_evaluator.modeling.production_fit import MODEL_VERSION
-from savage_trade_evaluator.modeling.scenario_engine import score_hypothetical
+from savage_trade_evaluator.modeling.scenario_engine import V3_RESULTS_THROUGH, score_hypothetical
 from savage_trade_evaluator.rules import trade_validity
 from savage_trade_evaluator.storage import db
 
@@ -75,7 +75,15 @@ def build_value_matrix(
         DataFrame with columns: mlb_id, player_name, sender_bref, receiver_bref,
         prior_war, war_delta_mean, war_delta_p5, war_delta_p95, p_positive,
         dollar_surplus_mean, surplus_wins_mean, coverage_grade.
+
+    Raises:
+        ValueError: If the model has seen the results of trades made in ``season``.
     """
+    if season <= V3_RESULTS_THROUGH:
+        raise ValueError(
+            f"no value matrix for {season}: the V3 model learned from results through"
+            f" {V3_RESULTS_THROUGH}"
+        )
     lookup_season = season - 1
 
     with db.connect(read_only=True) as conn:

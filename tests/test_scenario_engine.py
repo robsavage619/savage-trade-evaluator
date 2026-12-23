@@ -5,7 +5,9 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pandas as pd
+import pytest
 
+from savage_trade_evaluator.analysis.trade_cycles import build_value_matrix
 from savage_trade_evaluator.modeling.production_fit import MODEL_VERSION
 from savage_trade_evaluator.modeling.scenario_engine import (
     attribute_score,
@@ -134,3 +136,21 @@ def test_score_hypothetical_payload_has_coverage_and_model_version(
     assert "attribution" in wd
     assert "data_coverage" in result
     assert result["data_coverage"]["grade"] in ("A", "B", "C", "D")
+
+
+@pytest.mark.parametrize(("season", "shown"), [(2018, False), (2024, False), (2025, True)])
+def test_a_trade_the_v3_fit_has_seen_the_results_of_gets_no_v3_number(
+    synthetic_fit: V3FitResult, season: int, shown: bool
+) -> None:
+    df = pd.DataFrame([{"feat_a": 1.0, "feat_b": 1.0, "feat_c": 1.0}])
+    with patch(
+        "savage_trade_evaluator.modeling.scenario_engine.get_fit", return_value=synthetic_fit
+    ):
+        result = score_hypothetical(df, outcomes=("war_delta",), trade_season=season)
+    assert ("mean" in result["war_delta"]) is shown
+    assert ("withheld" in result["war_delta"]) is not shown
+
+
+def test_no_value_matrix_for_a_season_the_v3_fit_has_seen() -> None:
+    with pytest.raises(ValueError, match="results through 2024"):
+        build_value_matrix(2024)

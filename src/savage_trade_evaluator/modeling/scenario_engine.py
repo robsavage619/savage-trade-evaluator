@@ -59,6 +59,10 @@ logger = logging.getLogger(__name__)
 # Outcomes included in every scenario card.
 SCENARIO_OUTCOMES = ("war_delta", "dollar_surplus", "surplus_wins")
 
+# The V3 fit learned from each trade's next three seasons. A trade dated by then is scored by
+# a model that has already seen what followed it, and often the trade itself.
+V3_RESULTS_THROUGH = TRAIN_END_SEASON + 3
+
 # Minimum trade_season to surface in scenarios (skip data-sparse early era).
 MIN_SCENARIO_SEASON = 2015
 
@@ -374,6 +378,8 @@ def score_hypothetical(
         stops at the end of control. If the end is not on record there is no single number:
         ``captured_war["by_control_end"]`` has one summary per plausible last season.
         ``captured_war["conditional_on"]`` lists what the record does not confirm.
+        For a trade dated in or before ``V3_RESULTS_THROUGH`` each V3 outcome holds only
+        ``withheld``, the reason there is no number.
 
     Raises:
         InvalidTradeError: If the trade contradicts the record.
@@ -397,7 +403,8 @@ def score_hypothetical(
         if check.refusals:
             raise trade_validity.InvalidTradeError(check.refusals)
 
-    fits = {o: get_fit(o) for o in outcomes}
+    seen = when.year <= V3_RESULTS_THROUGH
+    fits = {} if seen else {o: get_fit(o) for o in outcomes}
     result: dict[str, Any] = {
         "receiver_bref": receiver_bref,
         "sender_bref": sender_bref,
@@ -407,6 +414,12 @@ def score_hypothetical(
         "is_hypothetical": True,
     }
     for outcome in outcomes:
+        if seen:
+            result[outcome] = {
+                "withheld": f"the V3 model learned from results through {V3_RESULTS_THROUGH}, "
+                f"so it has seen what followed a {when.year} trade"
+            }
+            continue
         fit = fits[outcome]
         summaries = _score_df(features, outcome, fit)
         outcome_summary = dict(summaries[0])
