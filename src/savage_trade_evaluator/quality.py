@@ -33,6 +33,11 @@ WAR_RATE_TOLERANCE = 0.10
 # regulars by .1 or more.
 SAME_GAMES_TOLERANCE = 0.05
 MIN_SAME_GAMES_PLAYERS = 100
+# The average hides a change to one position, such as framing credit for catchers. So count the
+# regulars who moved by more than a correction would. No real correction has set these limits.
+REGULAR_GAMES = {"bwar_batting": 50, "bwar_pitching": 20}  # a starter pitches about 30 times
+MOVED_WAR = 0.15
+MOVED_SHARE = 0.02
 MIN_DECIDED_GAMES = 300  # before this, a source one day behind the standings looks like a change
 MAX_GAMES = 162
 MIN_ROSTER = 25
@@ -269,6 +274,20 @@ def _same_games_same_war(metrics: dict[str, Any], baseline: dict[str, Any]) -> l
                 f"{moved:.3f} WAR moved per player across {len(idle)} who have not played since "
                 f"the last good run (limit {SAME_GAMES_TOLERANCE}); a shift means the source "
                 "changed what it credits",
+            )
+        )
+        regulars = [d for g, d in idle if g >= REGULAR_GAMES[table]]
+        if len(regulars) < MIN_SAME_GAMES_PLAYERS:
+            continue
+        share = sum(d > MOVED_WAR for d in regulars) / len(regulars)
+        gates.append(
+            Gate(
+                f"{table}:same games same war for regulars",
+                "warn",
+                share <= MOVED_SHARE,
+                f"{share:.1%} of {len(regulars)} regulars who have not played since the last good "
+                f"run moved by more than {MOVED_WAR} WAR (limit {MOVED_SHARE:.0%}); check whether "
+                "the source changed what it credits one position",
             )
         )
     return gates
