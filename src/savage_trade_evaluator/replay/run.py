@@ -932,3 +932,69 @@ def ceiling_block(
                 for b, v in sorted(tier_map.items(), key=lambda kv: kv[1])
             }
     return out
+
+
+Range = tuple[float, float]
+
+
+def switch_point(
+    terms: Mapping[str, Range | None], others: Mapping[str, Range | None]
+) -> dict[str, Any]:
+    """What everything unknown must add up to for the trade to beat its best alternative.
+
+    Args:
+        terms: Each thing the buyer gains (positive) or gives up (negative), as (low, high) in one
+            unit, or None when nobody knows it. An unknown term is named, never counted as zero.
+        others: The same for each other use of the spot. No trade, worth zero, is always one.
+
+    Returns:
+        ``status`` (``trade``, ``no_trade`` or ``open``), ``margin`` of the known terms over the
+        best known alternative, ``unknown_must_add`` (the switch point: with more than its high
+        end the trade wins, with less than its low end it loses) and ``moved_by``, the known
+        ranges that widen it, widest first.
+    """
+    known = {k: v for k, v in terms.items() if v is not None}
+    rivals = {"no_trade": (0.0, 0.0), **{k: v for k, v in others.items() if v is not None}}
+    unknown = [k for k, v in {**terms, **others}.items() if v is None]
+    low = sum(v[0] for v in known.values()) - max(v[1] for v in rivals.values())
+    high = sum(v[1] for v in known.values()) - max(v[0] for v in rivals.values())
+    status = "open"
+    if not unknown and low > 0:
+        status = "trade"
+    elif not unknown and high < 0:
+        status = "no_trade"
+    widths = {k: v[1] - v[0] for k, v in {**known, **rivals}.items() if v[1] > v[0]}
+    return {
+        "status": status,
+        "margin": [low, high],
+        "unknown_must_add": [-high, -low],
+        "unknown": unknown,
+        "best_alternative": max(rivals, key=lambda k: rivals[k][1]),
+        "moved_by": dict(sorted(widths.items(), key=lambda kv: -kv[1])),
+    }
+
+
+def case_switch_point(
+    case: Case, alloc: dict[str, Any], fut: dict[str, Any], verdict: dict[str, Any]
+) -> dict[str, Any]:
+    """:func:`switch_point` for a replayed deal, in wins this season, with its unknowns."""
+    if verdict["status"] == "blocked":
+        return {"status": "blocked", "reasons": list(verdict["reasons"])}
+    now = [x["runs_saved"] / staff.RUNS_PER_WIN for x in alloc["target_scenarios"].values()]
+    cheap = alloc["cheaper_hypothetical"]["runs_saved"] / staff.RUNS_PER_WIN
+    terms: dict[str, Range | None] = {
+        "wins this season": (min(now), max(now)),
+        "players given up": None,
+        "salary and tax, less what the seller keeps": None,
+        "playoff odds": None,
+    }
+    if fut.get("seasons_guaranteed") or fut.get("seasons_controlled") or case.option_seasons:
+        terms["later seasons and options, at the club's own rate"] = None
+    # The cheaper starter costs something nobody has priced, so he is worth at most his wins.
+    out = switch_point(terms, {"cheaper starter": (min(0.0, cheap), max(0.0, cheap))})
+    out["not_in_the_number"] = [
+        "what the seller was offered elsewhere",
+        "which prospects the buyer would not move",
+        *(["his consent"] if case.no_trade_record is None else []),
+    ]
+    return out

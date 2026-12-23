@@ -654,7 +654,8 @@ RENTAL_READS_HIGH = (
 CONTROL_STATUS = (
     "candidate, not adopted: on 2,469 July and August trades of 1985-2013 it was off by 0.01 to "
     "0.03 WAR, but on its one untouched test (123 trades, 1977-84) it read 0.11 low and the limit "
-    "was 0.10, so it failed"
+    "was 0.10, so it failed. Beyond 2 more seasons of control it covers only prospects and fringe "
+    "players"
 )
 
 

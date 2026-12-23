@@ -260,6 +260,7 @@ def main() -> None:
                     verdict=rules["transaction"],
                     tier_map=ctx["tier_map"],
                 ),
+                "switch_point": run.case_switch_point(case, alloc, fut, rules["transaction"]),
                 "control_usability": run.control_usability(
                     case,
                     ledger_status=led["status"],

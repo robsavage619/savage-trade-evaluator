@@ -338,6 +338,21 @@ def _section_ceiling(rec: dict[str, Any]) -> list[str]:
     return out
 
 
+def _section_switch(rec: dict[str, Any]) -> list[str]:
+    sw = rec["switch_point"]
+    if sw["status"] == "blocked":
+        return []
+    lo, hi = sw["unknown_must_add"]
+    moved = ", ".join(f"{k} ({v:.2f})" for k, v in sw["moved_by"].items()) or "nothing"
+    return [
+        f"**Where it flips.** The trade beats the best known alternative "
+        f"({sw['best_alternative'].replace('_', ' ')}) once the unknowns add up to more than "
+        f"{hi:+.2f} wins, and loses below {lo:+.2f}. Between those the record cannot say.",
+        f"Unknown, and not counted as zero: {'; '.join(sw['unknown'])}. Outside the number: "
+        f"{'; '.join(sw['not_in_the_number'])}. The width comes from {moved}.",
+    ]
+
+
 def _section_retro(rec: dict[str, Any]) -> list[str]:
     seen: set[tuple[Any, ...]] = set()
     parts = []
@@ -385,5 +400,6 @@ def render(rec: dict[str, Any]) -> str:
     for section in (_section_staff, _section_rules, _section_price):
         out += [*section(rec), ""]
     out += _section_ceiling(rec)
+    out += _section_switch(rec)
     out += _section_retro(rec)
     return "\n".join(out) + "\n"

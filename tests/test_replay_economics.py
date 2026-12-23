@@ -318,6 +318,7 @@ def _record(prices: list[float | None], case: Any = PEREZ) -> dict[str, Any]:
         "store_gaps": [],
         "price": price,
         "ceiling": ceiling,
+        "switch_point": run.case_switch_point(case, alloc, fut, rules["transaction"]),
         "retrospective": {"rows": []},
     }
 
@@ -337,6 +338,26 @@ def test_denied_consent_blocks_the_ceiling() -> None:
     assert rec["ceiling"]["status"] == "blocked"
     assert "by_workload" not in rec["ceiling"]
     assert "could not be made" in page.render(rec)
+
+
+def test_the_switch_point_is_what_the_unknowns_must_add_up_to() -> None:
+    out = run.switch_point(
+        {"wins": (0.4, 0.7), "cash": (-0.2, -0.2), "prospect": None}, {"cheaper": (0.0, 0.3)}
+    )
+    # worst: 0.4 - 0.2 - 0.3; best: 0.7 - 0.2 - 0.0
+    assert out["margin"] == pytest.approx([-0.1, 0.5])
+    assert out["unknown_must_add"] == pytest.approx([-0.5, 0.1])
+    assert (out["status"], out["unknown"]) == ("open", ["prospect"])
+    assert run.switch_point({"wins": (0.4, 0.7)}, {"cheaper": (0.0, 0.3)})["status"] == "trade"
+    assert run.switch_point({"wins": (0.1, 0.2)}, {"cheaper": (0.3, 0.4)})["status"] == "no_trade"
+    assert run.switch_point({"wins": (0.4, 0.7)}, {"cheaper": None})["status"] == "open"
+
+
+def test_a_historical_case_names_its_unknowns_and_decides_nothing() -> None:
+    rec = _record([0.3])
+    assert rec["switch_point"]["status"] == "open"
+    assert {"players given up", "playoff odds"} <= set(rec["switch_point"]["unknown"])
+    assert "not counted as zero: players given up" in page.render(rec)
 
 
 def test_only_outgoing_40_man_players_open_a_spot() -> None:
