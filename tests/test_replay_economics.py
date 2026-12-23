@@ -261,7 +261,7 @@ def test_the_range_holds_the_true_band_whatever_the_unplaced_deals_were() -> Non
         placed = ours & (rng.random(len(s)) < 0.8)
         maybe = ~placed & (ours | (rng.random(len(s)) < 0.5))
         no = pd.Series(False, s.index)
-        out = run.membership_range(s[placed], no[placed], s[maybe], no[maybe])
+        out = run.membership_range(s.loc[placed], no.loc[placed], s.loc[maybe], no.loc[maybe])
         if out["p10"] is None:
             continue
         for q, (lo, hi) in keys.items():
@@ -270,7 +270,7 @@ def test_the_range_holds_the_true_band_whatever_the_unplaced_deals_were() -> Non
             assert q == 0.1 or out[hi] >= truth
         lost = rng.choice(np.flatnonzero(placed))
         placed[lost], maybe[lost] = False, True
-        after = run.membership_range(s[placed], no[placed], s[maybe], no[maybe])
+        after = run.membership_range(s.loc[placed], no.loc[placed], s.loc[maybe], no.loc[maybe])
         if after["p10"] is not None:
             narrowed += after["p10"] > out["p10"] or after["p90"] < out["p90"]
     assert narrowed == 0

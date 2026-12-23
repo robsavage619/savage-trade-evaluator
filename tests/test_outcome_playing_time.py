@@ -68,3 +68,21 @@ def test_a_hitter_with_no_next_season_has_no_split() -> None:
     gone = _window(0, 0.0)
     assert gone["hitter_t_minus_1"]
     assert all(gone[k] != gone[k] for k in ("war_t_plus_1", "war_change_from_turns"))
+
+
+def test_the_trade_outcome_carries_what_playing_time_alone_earned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two hitters with the same WAR after a trade: one was given the job, one played better."""
+    from contextlib import nullcontext
+
+    from savage_trade_evaluator.modeling.v2 import outcomes
+
+    monkeypatch.setattr(outcomes, "compute_empirical_dollar_per_war", lambda: {2012: 6e6})
+    got = []
+    for pa, rep in ((640, 2.08), (400, 1.3)):
+        store = _store(pa, rep)
+        monkeypatch.setattr(outcomes.db, "connect", lambda c=store, **_: nullcontext(c))
+        got.append(outcomes.build_outcomes_windowed(2012, 2012).iloc[0])
+    assert got[0]["war_delta"] == got[1]["war_delta"] == pytest.approx(3.2)
+    assert [r["war_delta_playing_time"] for r in got] == pytest.approx([2.08, 1.3])

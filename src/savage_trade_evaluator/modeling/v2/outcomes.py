@@ -137,7 +137,9 @@ def build_outcomes_windowed(
         war_window_end:   Last T+N year to include (3=default, 5=longer window).
 
     Returns the same schema as ``build_outcomes`` but with ``war_delta`` computed
-    from the requested window instead of the fixed T+1..T+3.
+    from the requested window instead of the fixed T+1..T+3. ``war_delta_playing_time`` is the
+    part of it a replacement player would have earned in the same playing time: a club that gave
+    a player the job adds to it without his playing any better. The rest is how well he played.
 
     Args:
         start_season: First trade season to include.
@@ -157,6 +159,7 @@ def build_outcomes_windowed(
     war_cols_recv = " + ".join(
         f"COALESCE(w.war_t_plus_{i}, 0)" for i in range(war_window_start, war_window_end + 1)
     )
+    rep_cols_recv = war_cols_recv.replace("w.war_t_plus", "w.war_rep_t_plus")
     with db.connect(read_only=True) as conn:
         df = conn.execute(
             f"""
@@ -169,6 +172,8 @@ def build_outcomes_windowed(
                     t.to_team_bref AS receiver_bref,
                     SUM({war_cols_recv}) / NULLIF(COUNT(DISTINCT t.leg_index), 0)
                         AS war_delta,
+                    SUM({rep_cols_recv}) / NULLIF(COUNT(DISTINCT t.leg_index), 0)
+                        AS war_delta_playing_time,
                     SUM({war_cols_recv}) AS war_received_total,
                     t.trade_season
                 FROM trade_player_unified t
@@ -184,6 +189,7 @@ def build_outcomes_windowed(
                 wpt.receiver_bref,
                 wpt.trade_season,
                 wpt.war_delta,
+                wpt.war_delta_playing_time,
                 wpt.war_received_total * COALESCE(r_recv.dollar_per_war, 8000000)
                     AS war_value_received_dollars,
                 COALESCE(r_recv.dollar_per_war, 8000000) AS dollar_per_war_season
@@ -221,6 +227,7 @@ def build_outcomes_windowed(
                 "receiver_bref",
                 "trade_season",
                 "war_delta",
+                "war_delta_playing_time",
                 "dollar_surplus",
                 "surplus_wins",
             ]
