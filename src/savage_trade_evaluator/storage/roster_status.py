@@ -76,8 +76,9 @@ def _events_cte(*, appearances: bool, asked: str | None = None) -> str:
             END AS state,
             CASE WHEN il OR d LIKE '%rehab assignment%' THEN 'injured'
                  WHEN other <> '' THEN other END AS list_kind,
-            TRY_CAST(regexp_extract(d, '(\\d+)[- ]day[a-z ]*(?:injured|disabled) list'
-                                       '(?!.*(?:injured|disabled) list)', 1) AS INTEGER) AS days,
+            TRY_CAST(regexp_extract(
+                d, '^(?:.*\\D)?(\\d+)[- ]day[a-z ]*(?:injured|disabled) list', 1)
+                AS INTEGER) AS days,
             big, NOT il AND other = '' AND type_code = 'SC'
                  AND regexp_matches(d, 'activated|reinstated') AS unnamed,
             d AS evidence, 'transaction' AS source

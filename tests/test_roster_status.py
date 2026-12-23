@@ -62,6 +62,20 @@ def test_one_missing_activation_does_not_shift_later_stints() -> None:
     ]
 
 
+def test_list_length_is_the_last_one_named_and_empty_when_none_is() -> None:
+    lines = [
+        ("2018-04-07", 1, ON),
+        (
+            "2018-04-07",
+            2,
+            "Club transferred B from the 10-day injured list to the 60-day injured list.",
+        ),
+        ("2018-04-07", 3, "Club placed C on the injured list."),
+    ]
+    rows = _conn(lines).execute("SELECT player_id, list_type_days FROM il_stints ORDER BY 1")
+    assert rows.fetchall() == [(1, 10), (2, 60), (3, None)]
+
+
 def _state(conn: duckdb.DuckDBPyConnection, as_of: str, pid: int = 1) -> str:
     from savage_trade_evaluator.storage.roster_status import roster_status
 
