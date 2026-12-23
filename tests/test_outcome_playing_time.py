@@ -11,8 +11,8 @@ from savage_trade_evaluator.storage import outcome_views, trade_views
 from savage_trade_evaluator.storage.schemas import DDL_STATEMENTS
 
 
-def _window(pa: int, rep: float) -> dict[str, Any]:
-    """One hitter traded in 2012, 2.0 WAR in 400 PA before and 3.2 WAR in ``pa`` after."""
+def _store(pa: int, rep: float, war: float = 3.2) -> duckdb.DuckDBPyConnection:
+    """One hitter traded in 2012: 2.0 WAR in 400 PA before, ``war`` in ``pa`` after (0: none)."""
     c = duckdb.connect(":memory:")
     for ddl in DDL_STATEMENTS:
         c.execute(ddl)
@@ -24,16 +24,22 @@ def _window(pa: int, rep: float) -> dict[str, Any]:
         "to_team_id, player_id, player_name, season, source) "
         "VALUES (1, 0, '2012-12-10', 'TR', 121, 135, 7, 'x', 2012, 't')"
     )
-    for year, team, n, war, r in ((2011, "NYM", 400, 2.0, 1.3), (2013, "SDP", pa, 3.2, rep)):
+    for year, team, n, won, r in ((2011, "NYM", 400, 2.0, 1.3), (2013, "SDP", pa, war, rep)):
+        if not n:
+            continue
         c.execute(
             "INSERT INTO bwar_batting (bref_id, name_common, mlb_id, year_id, team_id, stint_id, "
             "g, pa, war, war_rep, source) VALUES ('b', 'x', 7, ?, ?, 1, 100, ?, ?, ?, 't')",
-            [year, team, n, war, r],
+            [year, team, n, won, r],
         )
     trade_views.create_all(c)
     outcome_views.create_all(c)
-    row = c.execute("SELECT * FROM trade_player_war_window").df().iloc[0]
-    return row.to_dict()
+    return c
+
+
+def _window(pa: int, rep: float, war: float = 3.2) -> dict[str, Any]:
+    c = _store(pa, rep, war)
+    return c.execute("SELECT * FROM trade_player_war_window").df().iloc[0].to_dict()
 
 
 def test_more_playing_time_and_better_play_give_different_rows() -> None:
@@ -46,3 +52,19 @@ def test_more_playing_time_and_better_play_give_different_rows() -> None:
     assert before == pytest.approx(0.7)
     assert more["war_t_plus_1"] - more["war_rep_t_plus_1"] == pytest.approx(1.12)
     assert better["war_t_plus_1"] - better["war_rep_t_plus_1"] == pytest.approx(1.9)
+
+
+def test_a_hitters_change_splits_into_turns_and_play_and_adds_up() -> None:
+    more, better, both = _window(640, 2.08), _window(400, 1.3), _window(600, 1.9, war=4.5)
+    assert more["war_change_from_turns"] == pytest.approx(1.2)
+    assert more["war_change_from_play"] == pytest.approx(0)
+    assert better["war_change_from_turns"] == pytest.approx(0)
+    assert better["war_change_from_play"] == pytest.approx(1.2)
+    assert both["war_change_from_turns"] + both["war_change_from_play"] == pytest.approx(2.5)
+    assert min(both["war_change_from_turns"], both["war_change_from_play"]) > 1
+
+
+def test_a_hitter_with_no_next_season_has_no_split() -> None:
+    gone = _window(0, 0.0)
+    assert gone["hitter_t_minus_1"]
+    assert all(gone[k] != gone[k] for k in ("war_t_plus_1", "war_change_from_turns"))
