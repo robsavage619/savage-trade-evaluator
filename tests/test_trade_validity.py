@@ -7,6 +7,7 @@ from datetime import date
 import duckdb
 import pytest
 
+from savage_trade_evaluator.ingest import bref_contracts
 from savage_trade_evaluator.modeling import structural
 from savage_trade_evaluator.rules import trade_validity as tv
 from savage_trade_evaluator.storage.schemas import DDL_STATEMENTS
@@ -230,3 +231,32 @@ def test_two_lengths_for_one_signing_leave_the_end_open(conn) -> None:
 
     assert ends(2018) == ends(2018, 2018) == (2018,)
     assert ends(2017, 2018) == ends(2018, 2017) == (2017, 2018)
+
+
+def test_a_newer_contract_page_outranks_an_older_signing(conn) -> None:
+    for ddl in bref_contracts.DDL:
+        conn.execute(ddl)
+    signings = {VET: [(date(2024, 1, 5), 2026)]}
+
+    def page(as_of: str, *years: tuple[int, str, str | None]) -> None:
+        conn.execute(
+            "INSERT INTO bref_contract_players (team_bref, as_of, bref_id, mlb_player_id, "
+            "player_name, source) VALUES ('AAA', ?, 'v', ?, 'V', 't')",
+            [as_of, VET],
+        )
+        conn.executemany(
+            "INSERT INTO bref_contract_years (team_bref, as_of, bref_id, season, kind, option_type,"
+            " status_if_declined, raw_text) VALUES ('AAA', ?, 'v', ?, ?, ?, 'FA', '')",
+            [(as_of, y, kind, option) for y, kind, option in years],
+        )
+
+    def ends(when: date) -> tuple[int, ...]:
+        return tv.control_end(conn, VET, when, signings).ends
+
+    page("2024-06-01", (2024, "guaranteed", None), (2028, "guaranteed", None), (2029, "fa", None))
+    page("2025-06-01", (2025, "guaranteed", None), (2026, "option", "player"), (2027, "fa", None))
+    assert ends(date(2024, 5, 30)) == (2026,)  # no page yet: the signing
+    assert ends(date(2024, 7, 30)) == (2028,)  # an extension no signing row records
+    assert ends(date(2025, 7, 30)) == (2025, 2026)  # his option leaves it open
+    signings[VET].append((date(2025, 12, 1), 2029))
+    assert ends(date(2026, 1, 5)) == (2029,)  # signed since the page
