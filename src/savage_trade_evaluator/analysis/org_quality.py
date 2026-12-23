@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import cast
 
+import numpy as np
 import pandas as pd
 
 from savage_trade_evaluator.storage import db
@@ -237,7 +238,7 @@ def _draft_yield(player_facts: pd.DataFrame, since_year: int = 1990) -> pd.DataF
 
     A player counts once, for the last club to draft him, and classes from the last ten
     years are left out because their players are still arriving. Draftees who did not sign
-    count as misses: the store does not say who signed.
+    count as misses here; ``_entry_yield`` leaves them out for the classes where signing is on file.
     """
     with db.connect(read_only=True) as conn:
         picks = conn.execute(
@@ -266,16 +267,148 @@ def _draft_yield(player_facts: pd.DataFrame, since_year: int = 1990) -> pd.DataF
     return out
 
 
+# The first year both routes in are on file: minor-league rows start in 2010, so a player first seen
+# in 2010 may have signed years before.
+ENTRY_FROM = 2011
+
+
+def _entries(player_facts: pd.DataFrame) -> pd.DataFrame:
+    """One row per player who came in from ``ENTRY_FROM`` on: his club, route and career WAR.
+
+    Each player has one route in: the first club that signed or fielded him. A draftee first seen
+    with another club did not sign, and counts there as undrafted. A draftee never seen again
+    either did not sign or signed and never left rookie ball: his route is ``unknown``.
+    """
+    with db.connect(read_only=True) as conn:
+        seen = conn.execute(
+            """
+            WITH org AS (
+                SELECT season, team_id, parent_id FROM affiliate_parents
+                UNION SELECT s.season, t.mlb_team_id, t.mlb_team_id
+                FROM teams t, (SELECT DISTINCT season FROM transactions) s
+            ),
+            trace AS (
+                SELECT player_id AS id, tx.season AS y, '0' || tx.date AS step, o.parent_id
+                FROM transactions tx
+                LEFT JOIN org o ON o.season = tx.season AND o.team_id = tx.to_team_id
+                WHERE type_code IN ('SGN', 'SFA') AND player_id IS NOT NULL
+                UNION ALL
+                SELECT m.mlb_player_id, m.season, '1', o.parent_id
+                FROM milb_player_seasons m
+                LEFT JOIN org o ON o.season = m.season AND o.team_id = m.team_id
+                UNION ALL
+                SELECT b.mlb_id, b.year_id, '2' || b.stint_id, t.mlb_team_id
+                FROM bwar_player_seasons b LEFT JOIN teams t ON t.bref_code = b.team_id
+                WHERE b.mlb_id IS NOT NULL
+            )
+            SELECT id, MIN(y) AS first_seen,
+                   ARG_MIN(t.bref_code, y || step || t.bref_code) FILTER (parent_id IS NOT NULL)
+                       AS club
+            FROM trace LEFT JOIN teams t ON t.mlb_team_id = parent_id
+            GROUP BY id
+            """
+        ).df()
+        picks = conn.execute(
+            """
+            SELECT mlb_player_id AS id, MAX(draft_year) AS drafted,
+                   ARG_MAX(team_name, draft_year) AS team_name
+            FROM draft_picks WHERE mlb_player_id IS NOT NULL GROUP BY mlb_player_id
+            """
+        ).df()
+        last = conn.execute("SELECT MAX(year_id) - 10 FROM bwar_player_seasons").fetchall()[0][0]
+    df = picks.merge(seen, on="id", how="outer")
+    df["drafter"] = cast(pd.Series, df["team_name"]).map(DRAFT_NAME_TO_BREF)
+    df["war"] = cast(pd.Series, df["id"]).map(
+        cast(pd.Series, player_facts.set_index("mlb_id")["career_war"])
+    )
+    drafted = df["drafted"].notna()
+    elsewhere = df["club"].notna() & (df["club"] != df["drafter"])
+    signed = drafted & df["first_seen"].notna() & ~elsewhere
+    unknown = drafted & df["first_seen"].isna()
+    undrafted = df["club"].notna() & (~drafted | elsewhere)
+    in_class = df["drafted"].between(ENTRY_FROM, last)
+    arrived = df["first_seen"].between(ENTRY_FROM, last)
+    df["route"] = None
+    df.loc[signed & in_class, "route"] = "signed"
+    df.loc[unknown & in_class, "route"] = "unknown"
+    df.loc[undrafted & arrived, "route"] = "undrafted"
+    df["org"] = cast(pd.Series, df["club"]).where(df["route"] == "undrafted", df["drafter"])
+    return cast(pd.DataFrame, df.loc[df["route"].notna(), ["id", "org", "route", "war"]])
+
+
+def _entry_yield(entries: pd.DataFrame) -> pd.DataFrame:
+    """What each club got from the players it signed, drafted or not, with a range for the gaps.
+
+    ``_low`` counts every ``unknown`` draftee as signed and ``_high`` none of them. Undrafted
+    players who never left rookie ball are mostly missing, so ``undrafted_debut_rate_max`` is a
+    ceiling. That range covers missing players only; ``rank_signed_best`` and ``_worst`` cover luck.
+    """
+    org, route = cast(pd.Series, entries["org"]), cast(pd.Series, entries["route"])
+    war = cast(pd.Series, entries["war"])
+
+    def tally(rows: pd.Series) -> pd.DataFrame:
+        table = pd.DataFrame({r: rows & (route == r) for r in ("signed", "unknown", "undrafted")})
+        return cast(pd.DataFrame, table.groupby(org).sum())
+
+    n, debuts = tally(org.notna()), tally(war.notna())
+    per_100 = 100 * cast(pd.Series, war.groupby(org).sum())
+    out = pd.DataFrame(
+        {
+            "n_draftees_signed": n["signed"].astype(int),
+            "n_draftees_unknown": n["unknown"].astype(int),
+            "n_undrafted_signed": n["undrafted"].astype(int),
+            "signed_debut_rate_low": debuts["signed"] / (n["signed"] + n["unknown"]),
+            "signed_debut_rate_high": debuts["signed"] / n["signed"],
+            "undrafted_debut_rate_max": debuts["undrafted"] / n["undrafted"],
+        }
+    )
+    ends = pd.DataFrame(
+        {
+            "all": per_100 / n.sum(axis=1),
+            "seen": per_100 / (n["signed"] + n["undrafted"]),
+        }
+    )
+    out["war_per_100_signed_low"] = ends.min(axis=1)
+    out["war_per_100_signed_high"] = ends.max(axis=1)
+    return out.join(_signed_rank_range(entries))
+
+
+def _signed_rank_range(entries: pd.DataFrame) -> pd.DataFrame:
+    """The 90% range of each club's rank in WAR per player signed, redrawing its players.
+
+    A few stars make most of the WAR, so most of the distance between clubs is luck: where two
+    clubs' ranges overlap, the record does not say which one develops players better.
+    """
+    rng = np.random.default_rng(0)
+    war = cast(pd.Series, entries["war"]).fillna(0.0)
+    means = {
+        org: rng.choice(club.to_numpy(), (1000, len(club))).mean(axis=1)
+        for org, club in war.groupby(entries["org"])
+        if org in CURRENT_30_FRANCHISES
+    }
+    ranks = pd.DataFrame(means).rank(axis=1, ascending=False, method="average")
+    return pd.DataFrame(
+        {"rank_signed_best": ranks.quantile(0.05), "rank_signed_worst": ranks.quantile(0.95)}
+    )
+
+
 def _trade_delta() -> pd.DataFrame:
+    """Change in WAR of the players each club traded away, season before to season after.
+
+    ``mean_delta_war`` covers players with both seasons; ``n_no_next_season`` counts the rest.
+    The two parts split the hitters' change into turns at bat and WAR per turn.
+    """
     with db.connect(read_only=True) as conn:
         df = conn.execute(
             """
             SELECT from_team_bref AS team,
-                   COUNT(*) AS n_trades,
-                   AVG(war_t_plus_1 - war_t_minus_1) AS mean_delta_war
+                   COUNT(war_t_plus_1) AS n_trades,
+                   COUNT(*) - COUNT(war_t_plus_1) AS n_no_next_season,
+                   AVG(war_t_plus_1 - war_t_minus_1) AS mean_delta_war,
+                   AVG(war_change_from_turns) AS delta_from_turns,
+                   AVG(war_change_from_play) AS delta_from_play
             FROM trade_player_war_window
             WHERE war_t_minus_1 IS NOT NULL
-              AND war_t_plus_1 IS NOT NULL
               AND from_team_bref IS NOT NULL
               AND trade_season >= 1990
             GROUP BY from_team_bref
@@ -286,7 +419,11 @@ def _trade_delta() -> pd.DataFrame:
     return cast(
         pd.DataFrame,
         df.groupby("team_bref").agg(
-            n_trades=("n_trades", "sum"), mean_delta_war=("mean_delta_war", "mean")
+            n_trades=("n_trades", "sum"),
+            n_no_next_season=("n_no_next_season", "sum"),
+            mean_delta_war=("mean_delta_war", "mean"),
+            delta_from_turns=("delta_from_turns", "mean"),
+            delta_from_play=("delta_from_play", "mean"),
         ),
     )
 
@@ -297,12 +434,14 @@ def org_quality_map() -> pd.DataFrame:
     ``dev_war`` and ``total_dev_war`` are volume: career WAR of everyone who debuted here,
     each player once. ``intl_war`` is the undrafted part of it, not an addition. For how well
     a club did per player, read ``war_per_100_drafted`` and ``debut_rate``, which count the
-    draftees who never debuted. Undrafted signees who never debuted are not in the store, so
-    no rate is given for them.
+    draftees who never debuted. For players who came in from ``ENTRY_FROM`` on,
+    ``war_per_100_signed_low`` and ``_high`` count only those the club signed, drafted or not.
 
     Columns: franchise, full_name, dev_war, intl_war, total_dev_war, trade_delta,
              n_mlb_debutees, n_intl, n_drafted, n_drafted_debuted, drafted_war, debut_rate,
-             war_per_100_drafted, n_trades, quadrant, rank_dev, rank_dev_rate, rank_trade
+             war_per_100_drafted, the ``_entry_yield`` columns, n_trades, n_no_next_season,
+             trade_delta_from_turns, trade_delta_from_play, quadrant, rank_dev, rank_dev_rate,
+             rank_trade
     """
     df = _load_player_facts()
     dev = _dev_credit(df)
@@ -313,9 +452,12 @@ def org_quality_map() -> pd.DataFrame:
     combined["intl_war"] = intl["intl_war"].reindex(combined.index, fill_value=0.0)
     combined["n_intl"] = intl["n_intl"].reindex(combined.index, fill_value=0)
     combined["total_dev_war"] = combined["dev_war"]  # already holds intl_war
-    combined = combined.join(_draft_yield(df))
+    combined = combined.join(_draft_yield(df)).join(_entry_yield(_entries(df)))
     combined["trade_delta"] = trade["mean_delta_war"].reindex(combined.index, fill_value=0.0)
     combined["n_trades"] = trade["n_trades"].reindex(combined.index, fill_value=0)
+    combined["n_no_next_season"] = trade["n_no_next_season"].reindex(combined.index, fill_value=0)
+    combined["trade_delta_from_turns"] = trade["delta_from_turns"].reindex(combined.index)
+    combined["trade_delta_from_play"] = trade["delta_from_play"].reindex(combined.index)
 
     median_dev = combined["total_dev_war"].median()
     median_trade = combined["trade_delta"].median()
