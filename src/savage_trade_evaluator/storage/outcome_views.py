@@ -169,7 +169,16 @@ VIEW_STATEMENTS: tuple[str, ...] = (
     CREATE OR REPLACE VIEW trade_player_war_record AS
     -- war_rep is the part of WAR that playing time alone earns (replacement runs), for hitters and
     -- pitchers; war minus war_rep is how well he played. pa is batting only.
-    WITH season_war AS (
+    -- For hitters, the change from T-1 to T+1 splits into turns at bat (at his average rate) and
+    -- WAR per turn (at his average turns); the two add up to the change. A hitter with no T+1
+    -- season has no rate, so both are empty: count him, or the average covers only survivors.
+    WITH hitter_season AS (
+        SELECT mlb_id, year_id FROM bwar_batting
+        WHERE mlb_id IS NOT NULL
+        GROUP BY mlb_id, year_id
+        HAVING NOT BOOL_OR(COALESCE(is_pitcher, FALSE)) AND SUM(pa) > 0
+    ),
+    season_war AS (
         -- one row per (player, year): total WAR summed across roles & stints
         SELECT
             mlb_id,
@@ -222,8 +231,19 @@ VIEW_STATEMENTS: tuple[str, ...] = (
         t2.war_rep AS war_rep_t_plus_2,
         t3.war_rep AS war_rep_t_plus_3,
         t4.war_rep AS war_rep_t_plus_4,
-        t5.war_rep AS war_rep_t_plus_5
+        t5.war_rep AS war_rep_t_plus_5,
+        h0.mlb_id IS NOT NULL AS hitter_t_minus_1,
+        CASE WHEN h0.mlb_id IS NOT NULL AND h1.mlb_id IS NOT NULL THEN
+            (t1.pa - prior.pa) * (t1.war / t1.pa + prior.war / prior.pa) / 2 END
+            AS war_change_from_turns,
+        CASE WHEN h0.mlb_id IS NOT NULL AND h1.mlb_id IS NOT NULL THEN
+            (t1.war / t1.pa - prior.war / prior.pa) * (t1.pa + prior.pa) / 2 END
+            AS war_change_from_play
     FROM trade_player_unified t
+    LEFT JOIN hitter_season h0 ON h0.mlb_id = t.mlb_player_id
+                              AND h0.year_id = t.trade_season - 1
+    LEFT JOIN hitter_season h1 ON h1.mlb_id = t.mlb_player_id
+                              AND h1.year_id = t.trade_season + 1
     LEFT JOIN season_war prior ON prior.mlb_id = t.mlb_player_id
                               AND prior.year_id = t.trade_season - 1
     LEFT JOIN season_war same  ON same.mlb_id  = t.mlb_player_id
