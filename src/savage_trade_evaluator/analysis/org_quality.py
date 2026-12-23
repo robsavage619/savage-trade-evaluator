@@ -342,6 +342,11 @@ def _entry_yield(entries: pd.DataFrame) -> pd.DataFrame:
     ``_low`` counts every ``unknown`` draftee as signed and ``_high`` none of them. Undrafted
     players who never left rookie ball are mostly missing, so ``undrafted_debut_rate_max`` is a
     ceiling. That range covers missing players only; ``rank_signed_best`` and ``_worst`` cover luck.
+
+    This rates what a club signed, not what it developed. ``undrafted`` includes professionals
+    bought ready-made (Darvish, Abreu, Tanaka): in the 2011 to 2016 classes the 44 who reached the
+    majors within a year of first signing hold 270 of 5,212 WAR (5.2%). Leaving them out moves no
+    club more than 3 places.
     """
     org, route = cast(pd.Series, entries["org"]), cast(pd.Series, entries["route"])
     war = cast(pd.Series, entries["war"])
@@ -377,7 +382,7 @@ def _signed_rank_range(entries: pd.DataFrame) -> pd.DataFrame:
     """The 90% range of each club's rank in WAR per player signed, redrawing its players.
 
     A few stars make most of the WAR, so most of the distance between clubs is luck: where two
-    clubs' ranges overlap, the record does not say which one develops players better.
+    clubs' ranges overlap, the record does not say which one signs better players.
     """
     rng = np.random.default_rng(0)
     war = cast(pd.Series, entries["war"]).fillna(0.0)
