@@ -19,7 +19,7 @@ climatology nulls out-of-sample (``scripts/benchmark_vs_naive.py``).
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
@@ -59,6 +59,7 @@ TRAIN_SEASONS = TRAIN_END_SEASON - TRAIN_START_SEASON + 1  # a dated fit uses as
 WINDOW_SEASONS = 5  # full seasons after the trade season in the target window
 RATE_SEASONS = 3  # completed seasons behind the 3-2-1 rate
 MIN_SEASON_SHARE = 0.75  # a season under this share of its neighbors' player count is not whole
+MIN_LIKE_HIM = 30  # training players as good as this one before a length of control prices him
 SEASON_CLOSED_MONTH = 11  # a season's WAR is complete from November 1
 SEASON_DAYS = 183.0
 FULL_SEASON_GAMES = 162
@@ -371,6 +372,9 @@ class StructuralFit:
         slope: Residual scale per unit of absolute prediction.
         intercept: Residual scale at a prediction of zero.
         floor: Lower bound on the residual scale.
+        top_rate: Highest yearly WAR with ``MIN_LIKE_HIM`` training players at or above it, for
+            players with MLB seasons (None if there are too few). Set by :func:`control_fit`.
+        knows_prospects: At least ``MIN_LIKE_HIM`` training players had no MLB season.
     """
 
     feature_cols: tuple[str, ...]
@@ -382,6 +386,8 @@ class StructuralFit:
     slope: float
     intercept: float
     floor: float
+    top_rate: float | None = None
+    knows_prospects: bool = False
 
 
 def fit(x: pd.DataFrame, y: np.ndarray, *, hurdle: bool = True) -> StructuralFit:
@@ -480,7 +486,8 @@ def control_fit(through: int, after: int) -> StructuralFit:
     """Fit of one player's WAR for his new club through ``after`` seasons past the trade year.
 
     It learns only from players whose control surely lasted that long, so each length of control
-    has its own fit and none is asked about a length it never saw.
+    has its own fit. Long control is nearly all prospects, so ``top_rate`` marks how good a player
+    it has seen enough of; :func:`unlike_training` refuses anyone better.
 
     Args:
         through: Last complete season; nothing later is read.
@@ -495,7 +502,38 @@ def control_fit(through: int, after: int) -> StructuralFit:
         plays = pd.to_datetime(legs["date"]).dt.month.lt(SEASON_CLOSED_MONTH) | (after > 0)
         legs = held_war(conn, legs[(legs["sure"] >= after) & plays].reset_index(drop=True), after)
     logger.info("control fit through %d, %d seasons after: n=%d", through, after, len(legs))
-    return fit(legs[list(CONTROL_FEATURES)], legs["held_war"].to_numpy(dtype="float64"))
+    model = fit(legs[list(CONTROL_FEATURES)], legs["held_war"].to_numpy(dtype="float64"))
+    seen = np.sort(legs.loc[legs["n_no_mlb"] == 0, "rate"].to_numpy(dtype=float))
+    return replace(
+        model,
+        top_rate=float(seen[-MIN_LIKE_HIM]) if len(seen) >= MIN_LIKE_HIM else None,
+        knows_prospects=int(legs["n_no_mlb"].sum()) >= MIN_LIKE_HIM,
+    )
+
+
+def _seasons_after(legs: pd.DataFrame) -> pd.Series:
+    """Seasons of control after the trade year, as :func:`control_fit` counts them."""
+    year = pd.to_datetime(legs["date"]).dt.year
+    return (legs["control_through"] - year).clip(0, WINDOW_SEASONS).astype(int)
+
+
+def unlike_training(legs: pd.DataFrame, through: int) -> str | None:
+    """Why the fits by length of control have too few players like one of these, or None."""
+    for leg, after in zip(legs.to_dict("records"), _seasons_after(legs), strict=True):
+        model = control_fit(through, int(after))
+        if leg["n_no_mlb"]:
+            if model.knows_prospects:
+                continue
+            who = "with no MLB season"
+        elif model.top_rate is not None and leg["rate"] <= model.top_rate:
+            continue
+        else:
+            who = f"at {leg['rate']:.1f} WAR a year or better"
+        return (
+            f"no candidate value: fewer than {MIN_LIKE_HIM} past trades moved a player {who} "
+            f"with {after} more seasons of control (player {leg['mlb_player_id']})"
+        )
+    return None
 
 
 def control_atoms(legs: pd.DataFrame, through: int) -> tuple[np.ndarray, np.ndarray]:
@@ -506,9 +544,7 @@ def control_atoms(legs: pd.DataFrame, through: int) -> tuple[np.ndarray, np.ndar
         through: Last complete season the fits may use.
     """
     total = (np.zeros(1), np.ones(1))
-    year = pd.to_datetime(legs["date"]).dt.year
-    after = np.clip(legs["control_through"] - year, 0, WINDOW_SEASONS).astype(int)
-    for row, seasons in zip(legs.to_dict("records"), after, strict=True):
+    for row, seasons in zip(legs.to_dict("records"), _seasons_after(legs), strict=True):
         values, weights = side_atoms(export_params(control_fit(through, int(seasons))), row)
         total = _fewer_atoms(*difference_atoms(total, (-values, weights)))
     return total
@@ -638,23 +674,35 @@ def score_players(
     Returns:
         Dict with mean, median, p5, p95, p_positive (all from the analytic atom summary the
         browser also uses), the structural ``features`` used, and a ``note`` naming the seasons
-        the fit learned from, which all ended before the trade. ``known_bias`` is set when a
-        player's control ends that season. ``under_control`` is a candidate forecast of WAR
-        earned under control, given when every player's last season is.
+        the fit learned from. All ended before the trade, but their WAR is today's version: the
+        store keeps one, so a later correction to an old season still moves the forecast.
+        ``known_bias`` is set when a player's control ends that season. ``under_control`` is a
+        candidate forecast of WAR earned under control, given when every player's last season
+        is. It holds only a ``note`` when too few past trades moved a player that good for that
+        long.
     """
     legs, note, when = hypothetical_legs(player_mlb_ids, trade_date, control_through)
     features = {c: float(legs[c].sum()) for c in FEATURES}
     through = min(label_season(when), TRAIN_END_SEASON + WINDOW_SEASONS)
     atoms = side_atoms(export_params(window_fit(through)), features)
-    used = f"fitted on trades through {through - WINDOW_SEASONS} and results through {through}"
+    used = (
+        f"fitted on trades through {through - WINDOW_SEASONS} and results through {through}, in "
+        "today's version of past WAR, not the version published on the trade date"
+    )
     ends = control_through or {}
+    candidate: dict[str, Any] | None = None
+    if all(p in ends for p in player_mlb_ids):
+        why = unlike_training(legs, through)
+        candidate = (
+            {"note": why}
+            if why
+            else {**summarize_atoms(*control_atoms(legs, through)), "note": CONTROL_STATUS}
+        )
     return {
         **summarize_atoms(*atoms),
         "features": features,
         "train_end_season": through - WINDOW_SEASONS,
         "note": f"{note}; {used}" if note else used,
         "known_bias": RENTAL_READS_HIGH if ends and min(ends.values()) <= trade_date.year else None,
-        "under_control": {**summarize_atoms(*control_atoms(legs, through)), "note": CONTROL_STATUS}
-        if all(p in ends for p in player_mlb_ids)
-        else None,
+        "under_control": candidate,
     }

@@ -213,6 +213,7 @@ def test_a_rental_score_carries_its_known_bias(monkeypatch) -> None:
     row = pd.DataFrame([dict.fromkeys(structural.FEATURES, 1.0)])
     monkeypatch.setattr(structural, "hypothetical_legs", lambda *_: (row, "", when))
     monkeypatch.setattr(structural, "window_fit", lambda _: None)
+    monkeypatch.setattr(structural, "unlike_training", lambda *_: None)
     monkeypatch.setattr(structural, "control_atoms", lambda *_: ())
     monkeypatch.setattr(structural, "export_params", lambda _: {})
     monkeypatch.setattr(structural, "side_atoms", lambda *_: ())
